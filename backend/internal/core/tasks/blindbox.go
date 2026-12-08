@@ -183,7 +183,7 @@ func (t *BlindboxTask) loginMail(ssoToken string) (string, string, error) {
 	sid := utils.ExtractXMLTag(responseBody, "sid")
 
 	if rmkey == "" || sid == "" {
-		return "", "", fmt.Errorf("登录失败，rmkey 或 sid 未获取到, response: %s", responseBody)
+		return "", "", fmt.Errorf("登录失败，rmkey 或 sid 未获取到，响应内容已省略")
 	}
 
 	return rmkey, sid, nil

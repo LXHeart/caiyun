@@ -72,6 +72,12 @@ func newMockExchangeSession(t *testing.T, server *httptest.Server) *exchangeHTTP
 	// These protocol fixtures deliberately return placeholder image strings.
 	// Local image matching has separate tests with real PNG payloads.
 	t.Setenv("CAIYUN_EXCHANGE_SLIDE_SOLVER", "remote")
+	// The SMS client deliberately no longer allows TLS verification bypasses.
+	// Use its allowed literal-loopback HTTP gateway for the fake solver, while
+	// retaining the TLS fixture for the exchange protocol itself.
+	solver := httptest.NewServer(server.Config.Handler)
+	t.Cleanup(solver.Close)
+	t.Setenv("CAIYUN_SMS_API_BASE_URL", solver.URL)
 	targetURL, err := url.Parse(server.URL)
 	if err != nil {
 		t.Fatalf("parse server url: %v", err)

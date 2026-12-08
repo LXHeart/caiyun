@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,10 +18,12 @@ import (
 )
 
 const (
-	defaultSMSAPIBaseURL = "https://ydyp.apisky.cn"
-	smsAPITimeout        = 30 * time.Second
-	maxSMSResponseBytes  = 1 << 20 // 1 MiB
+	smsAPITimeout       = 30 * time.Second
+	maxSMSResponseBytes = 1 << 20 // 1 MiB
 )
+
+// ErrDisabled prevents sending phones, OTPs or captcha images to an implicit service.
+var ErrDisabled = errors.New("短信服务未配置可信地址，已停用")
 
 // SmsApiResponse 表示短信服务接口响应结构。
 type SmsApiResponse struct {
@@ -46,141 +50,18 @@ type CodeStatus struct {
 }
 
 // newHTTPClient 创建短信接口客户端。
-// 默认启用证书校验，仅在显式配置环境变量时才允许跳过。
+// 始终校验证书，且不跟随可能转发手机号、验证码或令牌的重定向。
 func newHTTPClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: isSMSTLSSkipVerifyEnabled(),
-	}
-
-	if transport.TLSClientConfig.InsecureSkipVerify {
-		log.Println("[SMS] 警告: 已启用 CAIYUN_SMS_INSECURE_SKIP_VERIFY=true，TLS 证书校验被关闭")
+		MinVersion: tls.VersionTLS12,
 	}
 
 	return &http.Client{
-		Timeout:   smsAPITimeout,
-		Transport: transport,
+		Timeout:       smsAPITimeout,
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-}
-
-// SendCode 发送短信验证码，返回 task_id。
-func SendCode(phone string) (string, error) {
-	return SendCodeContext(context.Background(), phone)
-}
-
-func SendCodeContext(ctx context.Context, phone string) (string, error) {
-	apiResp, err := postJSONContext(ctx, "/api/sms/send", map[string]string{"phone": phone}, phone)
-	if err != nil {
-		return "", err
-	}
-
-	var taskID string
-	if apiResp.Data != nil {
-		if tid, ok := apiResp.Data["task_id"].(string); ok {
-			taskID = tid
-		}
-	}
-
-	return taskID, nil
-}
-
-// VerifyCode 校验短信验证码，返回 authorization。
-func VerifyCode(phone, smsCode, taskID string) (string, error) {
-	return VerifyCodeContext(context.Background(), phone, smsCode, taskID)
-}
-
-func VerifyCodeContext(ctx context.Context, phone, smsCode, taskID string) (string, error) {
-	payload := map[string]string{
-		"phone": phone,
-		"code":  smsCode,
-	}
-	if strings.TrimSpace(taskID) != "" {
-		payload["task_id"] = taskID
-	}
-
-	apiResp, err := postJSONContext(ctx, "/api/sms/verify", payload, phone)
-	if err != nil {
-		return "", err
-	}
-
-	if apiResp.Data == nil {
-		return "", fmt.Errorf("响应数据为空")
-	}
-
-	authorization, ok := apiResp.Data["authorization"].(string)
-	if !ok || authorization == "" {
-		return "", fmt.Errorf("未获取到 authorization")
-	}
-
-	return authorization, nil
-}
-
-// GetCodeStatus 查询验证码发送状态。
-func GetCodeStatus(phone string) (*CodeStatus, error) {
-	return GetCodeStatusContext(context.Background(), phone)
-}
-
-func GetCodeStatusContext(ctx context.Context, phone string) (*CodeStatus, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	client := newHTTPClient()
-	requestURL := buildSMSAPIURL("/api/sms/status/" + url.PathEscape(phone))
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("创建请求失败: %w", err)
-	}
-	applyCommonHeaders(req)
-
-	resp, err := client.Do(req)
-	if err != nil {
-		log.Printf("[SMS] 查询状态请求失败 phone=%s err=%v", maskPhone(phone), err)
-		return nil, fmt.Errorf("请求失败: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, err := utils.ReadLimitedBody(resp.Body, maxSMSResponseBytes)
-	if err != nil {
-		return nil, fmt.Errorf("读取响应失败: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		log.Printf("[SMS] 查询状态响应异常 phone=%s status=%d body_bytes=%d", maskPhone(phone), resp.StatusCode, len(respBody))
-		return nil, fmt.Errorf("HTTP 状态码异常: %d", resp.StatusCode)
-	}
-
-	var apiResp SmsApiResponse
-	if err := json.Unmarshal(respBody, &apiResp); err != nil {
-		return nil, fmt.Errorf("解析响应失败: %w", err)
-	}
-	log.Printf("[SMS] 查询状态响应 phone=%s status=%d code=%d message=%s data_keys=%s",
-		maskPhone(phone), resp.StatusCode, apiResp.Code, apiResp.Message, responseDataKeys(apiResp.Data))
-	if apiResp.Code != 0 {
-		return nil, fmt.Errorf("%s", apiResp.Message)
-	}
-	if apiResp.Data == nil {
-		return nil, fmt.Errorf("响应数据为空")
-	}
-
-	status, ok := apiResp.Data["status"].(string)
-	if !ok || status == "" {
-		return nil, fmt.Errorf("未获取到状态")
-	}
-
-	result := &CodeStatus{
-		Phone:  phone,
-		Status: status,
-	}
-	if taskID, ok := apiResp.Data["task_id"].(string); ok {
-		result.TaskID = taskID
-	}
-	if createdAt, ok := apiResp.Data["created_at"].(string); ok {
-		result.CreatedAt = createdAt
-	}
-
-	return result, nil
 }
 
 // SolveSlide 调用短信登录服务的 /api/sms/solve 接口识别滑块偏移量。
@@ -241,7 +122,13 @@ func postJSONContext(ctx context.Context, path string, payload map[string]string
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	requestURL := buildSMSAPIURL(path)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	requestURL, err := buildSMSAPIURL(path)
+	if err != nil {
+		return nil, err
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("序列化请求失败: %w", err)
@@ -257,8 +144,7 @@ func postJSONContext(ctx context.Context, path string, payload map[string]string
 
 	resp, err := client.Do(req)
 	if err != nil {
-		log.Printf("[SMS] 请求失败 phone=%s path=%s err=%v", maskPhone(phone), path, err)
-		return nil, fmt.Errorf("请求失败: %w", err)
+		return nil, smsRequestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -276,34 +162,42 @@ func postJSONContext(ctx context.Context, path string, payload map[string]string
 	if err := json.Unmarshal(respBody, &apiResp); err != nil {
 		return nil, fmt.Errorf("解析响应失败: %w", err)
 	}
-	log.Printf("[SMS] 响应 phone=%s path=%s status=%d code=%d message=%s data_keys=%s",
-		maskPhone(phone), path, resp.StatusCode, apiResp.Code, apiResp.Message, responseDataKeys(apiResp.Data))
+	log.Printf("[SMS] 响应 phone=%s path=%s status=%d code=%d", maskPhone(phone), path, resp.StatusCode, apiResp.Code)
 	if apiResp.Code != 0 {
-		return nil, fmt.Errorf("%s", apiResp.Message)
+		return nil, fmt.Errorf("短信服务返回错误码: %d", apiResp.Code)
 	}
 
 	return &apiResp, nil
 }
 
 // buildSMSAPIURL 拼接短信服务接口地址。
-func buildSMSAPIURL(path string) string {
-	baseURL := strings.TrimRight(getSMSAPIBaseURL(), "/")
-	return baseURL + path
+func buildSMSAPIURL(path string) (string, error) {
+	baseURL := getSMSAPIBaseURL()
+	if baseURL == "" {
+		return "", ErrDisabled
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return "", fmt.Errorf("短信服务地址无效")
+	}
+	// Only a literal loopback address may use HTTP, for a local trusted gateway/tests.
+	loopback := net.ParseIP(u.Hostname())
+	if u.Scheme != "https" && !(u.Scheme == "http" && loopback != nil && loopback.IsLoopback()) {
+		return "", fmt.Errorf("短信服务必须使用 HTTPS 或本机回环地址")
+	}
+	return strings.TrimRight(baseURL, "/") + path, nil
 }
+
+// Enabled reports whether an operator explicitly configured a valid gateway.
+func Enabled() bool { _, err := buildSMSAPIURL("/api/sms/send"); return err == nil }
 
 // getSMSAPIBaseURL 读取短信服务基础地址。
 func getSMSAPIBaseURL() string {
-	if value := strings.TrimSpace(os.Getenv("CAIYUN_SMS_API_BASE_URL")); value != "" {
-		return value
-	}
-	return defaultSMSAPIBaseURL
+	return strings.TrimSpace(os.Getenv("CAIYUN_SMS_API_BASE_URL"))
 }
 
 func getSMSAPIToken() string {
 	if value := strings.TrimSpace(os.Getenv("CAIYUN_SMS_API_TOKEN")); value != "" {
-		return value
-	}
-	if value := strings.TrimSpace(os.Getenv("DEFAULT_API_TOKEN")); value != "" {
 		return value
 	}
 	return ""
@@ -316,10 +210,13 @@ func applyCommonHeaders(req *http.Request) {
 	}
 }
 
-// isSMSTLSSkipVerifyEnabled 判断是否允许跳过 TLS 证书校验。
-func isSMSTLSSkipVerifyEnabled() bool {
-	value := strings.TrimSpace(strings.ToLower(os.Getenv("CAIYUN_SMS_INSECURE_SKIP_VERIFY")))
-	return value == "1" || value == "true" || value == "yes"
+// net/url errors contain the request URL (including the status phone path).
+func smsRequestError(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		err = urlErr.Err
+	}
+	return fmt.Errorf("短信服务请求失败: %w", err)
 }
 
 func maskPhone(phone string) string {

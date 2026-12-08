@@ -34,7 +34,7 @@ type NineGridResult struct {
 	AuditVerified   bool     `json:"audit_verified"`
 	DynamicAccepted bool     `json:"dynamic_accepted"`
 	DynamicVerified bool     `json:"dynamic_verified"`
-	EventAccepted   bool     `json:"event_accepted"`
+	Reused          bool     `json:"reused,omitempty"`
 }
 
 // CompleteNineGridTask follows the current H5 flow: compose real images, save
@@ -44,7 +44,7 @@ func (api *CaiyunAPI) CompleteNineGridTask() (*NineGridResult, error) {
 	return api.completeNineGridTask(time.Sleep)
 }
 
-func (api *CaiyunAPI) completeNineGridTask(wait func(time.Duration)) (*NineGridResult, error) {
+func (api *CaiyunAPI) createNineGridTask(wait func(time.Duration), start func(), checkpoint func(*NineGridResult) error) (*NineGridResult, error) {
 	uid := strings.TrimSpace(api.client.GetUserDomainID())
 	if uid == "" {
 		return nil, fmt.Errorf("九宫格缺少账号上下文")
@@ -68,6 +68,7 @@ func (api *CaiyunAPI) completeNineGridTask(wait func(time.Duration)) (*NineGridR
 	if data == nil || fmt.Sprint(data["authStatus"]) != "1" {
 		return nil, fmt.Errorf("九宫格尚未授权，请在官方入口确认授权后重试")
 	}
+	start() // From here onward, a failed/unknown write must never be replayed blindly.
 	parent := "/"
 	for _, name := range []string{"AI空间", "其他AI工具", "朋友圈9图"} {
 		parent, err = api.nineGridFolder(parent, name)
@@ -109,6 +110,9 @@ func (api *CaiyunAPI) completeNineGridTask(wait func(time.Duration)) (*NineGridR
 			return "", fmt.Errorf("九宫格上传缺少 fileId")
 		}
 		result.FileIDs = append(result.FileIDs, file.FileID)
+		if err := checkpoint(result); err != nil {
+			return "", err
+		}
 		return file.FileID, nil
 	}
 	coverName := "ninegrid-" + stamp + "-cover.jpg"
@@ -193,14 +197,13 @@ func (api *CaiyunAPI) completeNineGridTask(wait func(time.Duration)) (*NineGridR
 	}
 	result.DynamicID = saved.Data.DynamicID
 	result.DynamicAccepted = true
+	if err := checkpoint(result); err != nil {
+		return result, err
+	}
 	if err := api.waitNineGridRecord(result.DynamicID, wait); err != nil {
 		return result, err
 	}
 	result.DynamicVerified = true
-	if err := api.reportNineGridSaved(result, time.Now()); err != nil {
-		return result, err
-	}
-	result.EventAccepted = true
 	return result, nil
 }
 

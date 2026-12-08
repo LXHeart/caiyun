@@ -31,6 +31,13 @@ func NewAIStoreTask(client *http.Client, log *logger.Logger) *AIStoreTask {
 	return &AIStoreTask{api: api.NewCaiyunAPI(client), logger: log}
 }
 
+func (t *AIStoreTask) SetStorage(store Storage) *AIStoreTask {
+	if store != nil {
+		t.api.SetNineGridStorage(store)
+	}
+	return t
+}
+
 // Message 返回最近一次执行的结果描述。
 func (t *AIStoreTask) Message() string { return strings.TrimSpace(t.lastMessage) }
 func (t *AIStoreTask) Pending() bool   { return t.pending }

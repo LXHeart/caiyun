@@ -1,7 +1,9 @@
 package http
 
 import (
+	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -34,9 +36,17 @@ func TestRequestMergesHeaderAliasesOnTheWire(t *testing.T) {
 			server.EnableHTTP2 = http2
 			server.StartTLS()
 			defer server.Close()
-			client := NewClient(WithTransport(server.Client().Transport))
+			// Preserve the production URL for credential policy, but connect only
+			// to our local TLS fixture, including for the real HTTP/2 assertion.
+			transport := server.Client().Transport.(*http.Transport).Clone()
+			transport.TLSClientConfig.ServerName = "127.0.0.1"
+			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+			}
+			defer transport.CloseIdleConnections()
+			client := NewClient(WithTransport(transport))
 			client.SetJWTToken("fixture-jwt")
-			response, err := client.Post(server.URL, map[string]string{
+			response, err := client.Post("https://m.mcloud.139.com/", map[string]string{
 				"jwtToken": "fixture-jwt", "jwttoken": "fixture-jwt",
 				"x-deviceinfo": "request-device", "user-agent": "request-agent",
 				"content-type": "application/json", "X-Requested-With": "com.chinamobile.mcloud",

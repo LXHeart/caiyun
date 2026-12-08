@@ -242,9 +242,10 @@ func NewClient(options ...ClientOption) *Client {
 
 	client := &Client{
 		client: &http.Client{
-			Timeout:   30 * time.Second,
-			Jar:       jar,
-			Transport: otelhttp.NewTransport(NewCoc3ProfileTransport(taskTransport)),
+			Timeout:       30 * time.Second,
+			Jar:           jar,
+			Transport:     otelhttp.NewTransport(NewCoc3ProfileTransport(taskTransport)),
+			CheckRedirect: SameOriginRedirect,
 		},
 		maxRetries: defaultMaxRetries,
 		retryDelay: defaultRetryDelay,
@@ -497,7 +498,10 @@ func (c *Client) buildHeaders(reqURL string, customHeaders map[string]string) ma
 	}
 
 	// 解析 URL
-	u, _ := url.Parse(reqURL)
+	u, err := url.Parse(reqURL)
+	if err != nil || u == nil {
+		return headers
+	}
 	hostname := u.Hostname()
 
 	// 根据域名设置 Authorization
@@ -507,9 +511,9 @@ func (c *Client) buildHeaders(reqURL string, customHeaders map[string]string) ma
 	//   jwttoken = m 域票
 	// 对于 gp 域名（2026-11-03 起网关分域）:
 	//   jwttoken = gp 域票（未设置时回落 m 票，保持旧行为）
-	// 对于其他域名:
-	//   authorization = "Basic " + c.auth
-	if hostname == "gp.mcloud.139.com" {
+	// 只有明确允许的 HTTPS 服务才可携带账号凭据。
+	trusted := accountCredentialURL(u)
+	if trusted && hostname == "gp.mcloud.139.com" {
 		if token := c.GetJWTTokenForURL(reqURL); token != "" {
 			headers["jwttoken"] = token
 			headers["jwtToken"] = token
@@ -517,9 +521,8 @@ func (c *Client) buildHeaders(reqURL string, customHeaders map[string]string) ma
 		if c.auth != "" {
 			headers["Authorization"] = "Basic " + c.auth
 		}
-	} else if strings.Contains(hostname, "caiyun.feixin.10086.cn") ||
-		strings.Contains(hostname, "mrp.mcloud.139.com") ||
-		strings.Contains(hostname, "m.mcloud.139.com") {
+	} else if trusted && (hostname == "caiyun.feixin.10086.cn" ||
+		hostname == "mrp.mcloud.139.com" || hostname == "m.mcloud.139.com") {
 		if c.jwtToken != "" {
 			headers["jwttoken"] = c.jwtToken
 			headers["jwtToken"] = c.jwtToken
@@ -527,7 +530,7 @@ func (c *Client) buildHeaders(reqURL string, customHeaders map[string]string) ma
 		if c.auth != "" {
 			headers["Authorization"] = "Basic " + c.auth
 		}
-	} else if c.auth != "" {
+	} else if trusted && c.auth != "" {
 		headers["Authorization"] = "Basic " + c.auth
 	}
 
@@ -547,8 +550,18 @@ func (c *Client) buildHeaders(reqURL string, customHeaders map[string]string) ma
 	// gp 域票兜底强制：活动层通用头（buildMarketHeaders 等）可能显式带上 m 票，
 	// 目标是 gp /ycloud/* 时必须换成 gp 票，否则服务端回 90001（2026-11-03 分域）。
 	// ★ 例外：gp /market/*（shake-server 等老营销平台）反而只认 m 票，不换。
-	if hostname == "gp.mcloud.139.com" && !strings.HasPrefix(u.Path, "/market/") && c.jwtTokenGP != "" {
+	if trusted && hostname == "gp.mcloud.139.com" && !strings.HasPrefix(u.Path, "/market/") && c.jwtTokenGP != "" {
 		merged[http.CanonicalHeaderKey("jwtToken")] = c.jwtTokenGP
+	}
+	if !trusted {
+		for _, key := range []string{"Authorization", "Jwttoken", "X-Yun-Uni", "App_auth"} {
+			delete(merged, key)
+		}
+		// COC uses an explicitly supplied business-session cookie, never the
+		// account's automatic cloud Basic/JWT credentials.
+		if u.Scheme != "https" || u.User != nil || hostname != "dev.coc.10086.cn" {
+			delete(merged, "Cookie")
+		}
 	}
 
 	return merged

@@ -30,8 +30,10 @@ type ListAccountsResponse struct {
 
 // SendSmsCodeRequest 发送短信验证码请求
 type SendSmsCodeRequest struct {
-	Phone string `json:"phone" binding:"required"`
-	Force bool   `json:"force"`
+	Phone  string `json:"phone" binding:"required"`
+	Force  bool   `json:"force"`
+	TaskID string `json:"task_id"`
+	Offset *int   `json:"offset"`
 }
 
 // SmsLoginRequest 短信验证码登录请求

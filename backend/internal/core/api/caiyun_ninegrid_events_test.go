@@ -12,6 +12,7 @@ import (
 )
 
 func TestNineGridWaitsForIndexedDynamicWithoutRepeatingWrites(t *testing.T) {
+	t.Setenv("CAIYUN_NATIVE_EVENT_REPORTING_ENABLED", "true")
 	reads, waits := 0, 0
 	client := corehttp.NewClient(corehttp.WithTransport(mailRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path != "/api/dynamic/chat/list" {
@@ -29,6 +30,7 @@ func TestNineGridWaitsForIndexedDynamicWithoutRepeatingWrites(t *testing.T) {
 }
 
 func TestNineGridResumesRealOutputAndDoesNotCreateOrRepeatEvents(t *testing.T) {
+	t.Setenv("CAIYUN_NATIVE_EVENT_REPORTING_ENABLED", "true")
 	result := &NineGridResult{DynamicID: "real", DynamicAccepted: true}
 	for i := 0; i < 11; i++ {
 		result.FileIDs = append(result.FileIDs, fmt.Sprintf("file-%d", i))
@@ -62,11 +64,11 @@ func TestNineGridResumesRealOutputAndDoesNotCreateOrRepeatEvents(t *testing.T) {
 		}
 	})))
 	for i := 0; i < 2; i++ {
-		if err := NewCaiyunAPI(client).VerifyAndReportNineGridResult(result); err != nil {
+		if err := NewCaiyunAPI(client).VerifyNineGridResult(result); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if events != 2 || !result.EventAccepted {
-		t.Fatalf("events=%d accepted=%v", events, result.EventAccepted)
+	if events != 0 {
+		t.Fatalf("unexpected identity events=%d", events)
 	}
 }

@@ -12,13 +12,18 @@ import (
 )
 
 type smsSession struct {
-	UserID    uint      `json:"user_id"`
-	TaskID    string    `json:"task_id"`
-	Phone     string    `json:"phone"`
-	CreatedAt time.Time `json:"created_at"`
+	UserID          uint      `json:"user_id"`
+	TaskID          string    `json:"task_id"`
+	Phone           string    `json:"phone"`
+	CreatedAt       time.Time `json:"created_at"`
+	State           string    `json:"state"`
+	Force           bool      `json:"force"`
+	CaptchaAttempts int       `json:"captcha_attempts"`
+	VerifyAttempts  int       `json:"verify_attempts"`
+	MaxOffset       int       `json:"max_offset"`
 }
 
-const smsSessionTTL = 10 * time.Minute
+const smsSessionTTL = 5 * time.Minute
 
 // phoneRe 手机号正则（中国大陆 11 位手机号），包级变量避免每次请求重新编译。
 var phoneRe = regexp.MustCompile(`^1[3-9]\d{9}$`)
@@ -185,7 +190,7 @@ func (h *AccountHandler) resetSMSRateLimit(userID uint, phone string) {
 }
 
 func smsSessionKey(userID uint, taskID string) string {
-	return fmt.Sprintf("sms_session:%d:%s", userID, taskID)
+	return fmt.Sprintf("sms_direct_session:%d:%s", userID, taskID)
 }
 
 func (h *AccountHandler) saveSMSSession(userID uint, taskID, phone string) error {

@@ -244,6 +244,15 @@
       @close="handleDialogClose"
     >
       <!-- 添加模式：显示登录方式选择 -->
+      <el-alert
+        v-if="!isEditMode"
+        title="官方直连短信登录"
+        :description="smsPrivacyNotice"
+        type="warning"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 16px"
+      />
       <el-tabs
         v-if="!isEditMode"
         v-model="loginMode"
@@ -293,8 +302,9 @@
           </el-form>
         </el-tab-pane>
         <el-tab-pane
-          label="短信登录"
+          :label="smsEnabled ? '短信登录（官方直连）' : '短信登录（暂不可用）'"
           name="sms"
+          :disabled="!smsEnabled"
         >
           <el-form
             ref="smsFormRef"
@@ -309,6 +319,7 @@
               <el-input
                 v-model="smsForm.phone"
                 placeholder="请输入11位手机号"
+                :disabled="smsSending || submitting"
                 clearable
               />
             </el-form-item>
@@ -319,13 +330,16 @@
               <div style="display: flex; gap: 8px;">
                 <el-input
                   v-model="smsForm.smsCode"
-                  placeholder="请输入验证码"
+                  placeholder="请输入6位验证码"
+                  maxlength="6"
+                  autocomplete="one-time-code"
+                  inputmode="numeric"
                   clearable
                 />
                 <el-button
                   type="primary"
                   :loading="smsSending"
-                  :disabled="smsCountdown > 0"
+                  :disabled="smsCountdown > 0 || submitting"
                   style="min-width: 110px;"
                   @click="handleSendSms"
                 >
@@ -333,6 +347,12 @@
                 </el-button>
               </div>
             </el-form-item>
+            <SmsCaptchaPanel
+              v-if="smsCaptcha"
+              :challenge="smsCaptcha"
+              :busy="smsSending"
+              @confirm="handleConfirmCaptcha"
+            />
             <el-form-item
               label="备注"
               prop="remark"
@@ -344,7 +364,10 @@
               />
             </el-form-item>
             <el-form-item label="重新登录">
-              <el-checkbox v-model="smsForm.force">
+              <el-checkbox
+                v-model="smsForm.force"
+                :disabled="smsSending || submitting"
+              >
                 强制替换已有凭据（当前凭据将立即失效）
               </el-checkbox>
             </el-form-item>
@@ -426,6 +449,7 @@ import { useDeferredLoading } from '@/composables/useDeferredLoading'
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules, TableInstance } from 'element-plus'
+import SmsCaptchaPanel from '@/components/account/SmsCaptcha.vue'
 import AccountDetailDialog from '@/components/account/AccountDetailDialog.vue'
 import { operationQueuedMessage } from '@/api/operation'
 import { useAuthStore } from '@/store/auth'
@@ -440,6 +464,9 @@ import {
   updateAccountStatus,
   triggerAccountTask,
   sendSmsCode,
+  getSmsCapabilities,
+  type SmsCaptcha,
+  type SmsSendResponse,
   smsLogin,
   type Account,
   type CreateAccountRequest,
@@ -478,6 +505,16 @@ const authStore = useAuthStore()
 const isAdmin = computed(() => authStore.user?.role === 'admin')
 
 // 短信登录相关状态
+const smsEnabled = ref(false)
+const smsCaptcha = ref<SmsCaptcha | null>(null)
+const smsPrivacyNotice = window.location.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(window.location.hostname)
+  ? '手机号和验证码仅提交至移动云盘官方接口。当前使用 HTTP，请暂勿录入敏感信息。'
+  : '手机号和验证码由本服务器直连移动云盘官方接口，不经过短信中转服务。'
+let smsGeneration = 0
+const refreshSmsCapabilities = async () => {
+  try { smsEnabled.value = Boolean((await getSmsCapabilities()).data?.enabled) }
+  catch { smsEnabled.value = false }
+}
 const smsSending = ref(false)
 const smsCountdown = ref(0)
 let smsTimer: ReturnType<typeof setInterval> | null = null
@@ -488,7 +525,7 @@ const smsForm = reactive({
   smsCode: '',
   taskId: '',
   remark: '',
-  smsStatus: 'idle' as 'idle' | 'processing' | 'completed' | 'failed' | 'timeout'
+  smsStatus: 'idle' as 'idle' | 'processing' | 'captcha' | 'completed' | 'failed' | 'timeout'
 })
 
 const smsRules = reactive<FormRules>({
@@ -497,7 +534,7 @@ const smsRules = reactive<FormRules>({
     { pattern: /^1\d{10}$/, message: '手机号格式不正确', trigger: 'blur' }
   ],
   smsCode: [
-    { required: true, message: '请输入验证码', trigger: 'blur' }
+    { required: true, pattern: /^[0-9]{6}$/, message: '请输入6位验证码', trigger: 'blur' }
   ]
 })
 
@@ -521,7 +558,10 @@ const startSmsCountdown = (seconds = 60) => {
   }, 1000)
 }
 
-const resetSmsFlow = (status: 'idle' | 'processing' | 'completed' | 'failed' | 'timeout' = 'idle') => {
+const resetSmsFlow = (status: 'idle' | 'processing' | 'captcha' | 'completed' | 'failed' | 'timeout' = 'idle') => {
+  smsGeneration += 1
+  smsCaptcha.value = null
+  smsForm.smsCode = ''
   clearSmsCountdown()
   smsSending.value = false
   smsForm.taskId = ''
@@ -626,6 +666,7 @@ const handleCurrentChange = (page: number) => {
 
 // 显示添加对话框
 const showAddDialog = () => {
+  void refreshSmsCapabilities()
   resetSmsFlow()
   dialogTitle.value = '添加账号'
   editingAccountId.value = null
@@ -714,32 +755,44 @@ const handleDelete = async (row: Account) => {
   }
 }
 
-// 发送短信验证码
-const handleSendSms = async () => {
-  if (!smsForm.phone || !/^1\d{10}$/.test(smsForm.phone)) {
-    ElMessage.warning('请输入正确的手机号')
-    return
-  }
-
-  resetSmsFlow('processing')
-  smsForm.smsCode = ''
-
-  try {
-    smsSending.value = true
-    const res = await sendSmsCode(smsForm.phone, smsForm.force)
-    smsForm.taskId = res.data?.task_id || ''
-    if (!smsForm.taskId) {
-      throw new Error('未获取到验证码会话ID')
-    }
-    smsForm.smsStatus = 'completed'
-    ElMessage.success('验证码已发送，请输入验证码')
-    startSmsCountdown(60)
-  } catch (error) {
-    resetSmsFlow('failed')
-  } finally {
-    smsSending.value = false
-  }
+// Apply only the response belonging to the still-open dialog and phone.
+const applySmsResult = (res: SmsSendResponse) => {
+  const data = res.data
+  if (!data?.task_id || !['completed', 'captcha'].includes(data.status)) throw new Error('短信服务响应异常')
+  if (data.status === 'captcha' && !data.captcha) throw new Error('未获取到滑块')
+  smsForm.taskId = data.task_id
+  smsForm.smsStatus = data.status
+  smsCaptcha.value = data.captcha || null
+  if (data.status === 'completed') ElMessage.success('验证码已发送，请在5分钟内完成登录')
+  startSmsCountdown(data.retry_after || 60)
 }
+const handleSendSms = async () => {
+  if (!smsEnabled.value || smsSending.value || smsCountdown.value > 0) return
+  if (!/^1[3-9][0-9]{9}$/.test(smsForm.phone)) {
+    ElMessage.warning('请输入正确的手机号'); return
+  }
+  resetSmsFlow('processing')
+  const generation = smsGeneration
+  smsSending.value = true
+  try {
+    const res = await sendSmsCode(smsForm.phone, smsForm.force)
+    if (generation === smsGeneration) applySmsResult(res)
+  } catch {
+    if (generation === smsGeneration) { resetSmsFlow('failed'); startSmsCountdown(60) }
+  } finally { if (generation === smsGeneration) smsSending.value = false }
+}
+const handleConfirmCaptcha = async (offset: number) => {
+  if (smsSending.value || !smsCaptcha.value || !smsForm.taskId) return
+  const generation = smsGeneration
+  smsSending.value = true
+  try {
+    const res = await sendSmsCode(smsForm.phone, smsForm.force, smsForm.taskId, offset)
+    if (generation === smsGeneration) applySmsResult(res)
+  } catch {
+    if (generation === smsGeneration) { resetSmsFlow('failed'); startSmsCountdown(60) }
+  } finally { if (generation === smsGeneration) smsSending.value = false }
+}
+watch(() => [smsForm.phone, smsForm.force], () => resetSmsFlow(), { flush: 'sync' })
 
 // 提交表单
 const handleSubmit = async () => {
@@ -799,6 +852,7 @@ const handleSubmit = async () => {
             ElMessage.warning('验证码会话不存在，请重新发送验证码')
             return
           }
+          const generation = smsGeneration
           await smsLogin({
             phone: smsForm.phone,
             force: smsForm.force,
@@ -806,6 +860,8 @@ const handleSubmit = async () => {
             task_id: smsForm.taskId,
             remark: smsForm.remark
           })
+          if (generation !== smsGeneration) return
+          smsForm.smsCode = ''
           ElMessage.success('账号创建成功')
           dialogVisible.value = false
           loadAccounts()
@@ -850,6 +906,7 @@ const consumeCreateIntent = () => {
 }
 watch(() => accountRoute.query.new, consumeCreateIntent)
 onMounted(() => {
+  void refreshSmsCapabilities()
   consumeCreateIntent()
   loadAccounts()
 })

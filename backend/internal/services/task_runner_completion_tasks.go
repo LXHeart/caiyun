@@ -94,7 +94,7 @@ func (r *TaskRunner) runFamilyCircleTask() *TaskResult {
 // runAIStoreTask 探测 AI Store 授权并在配置时保存作品。
 func (r *TaskRunner) runAIStoreTask() *TaskResult {
 	startTime := time.Now()
-	task := tasks.NewAIStoreTask(r.httpClient, r.logger)
+	task := tasks.NewAIStoreTask(r.httpClient, r.logger).SetStorage(r.storage)
 	task.SetAccountPhone(r.account.Phone)
 	err := task.Run()
 	result := activityTaskResult("ai_store", startTime, err, task.Message(), "AI Store 任务已检查")

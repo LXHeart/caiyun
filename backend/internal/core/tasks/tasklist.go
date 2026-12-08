@@ -83,6 +83,7 @@ func NewTaskListTask(client *http.Client, logger *logger.Logger) *TaskListTask {
 func (t *TaskListTask) SetStorage(store Storage) *TaskListTask {
 	if store != nil {
 		t.storage = store
+		t.api.SetNineGridStorage(store)
 	}
 	return t
 }

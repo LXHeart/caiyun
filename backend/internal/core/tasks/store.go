@@ -229,6 +229,66 @@ func (s *MemoryStore) Delete(key string) error {
 	return nil
 }
 
+func (s *MemoryStore) SetIfAbsent(key, value string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.data[key]; exists {
+		return false, nil
+	}
+	if s.data == nil {
+		s.data = make(map[string]string)
+	}
+	s.data[key] = value
+	return true, nil
+}
+
+// Exclusive file creation also protects independently opened FileStore objects.
+func (s *FileStore) SetIfAbsent(key, value string) (bool, error) {
+	name, err := fileStoreDiskName(key)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := filepath.Join(s.basePath, name)
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if os.IsExist(err) {
+		data, readErr := os.ReadFile(p)
+		if readErr == nil {
+			s.data[key] = string(data)
+		}
+		return false, readErr
+	}
+	if err != nil {
+		return false, err
+	}
+	_, writeErr := f.WriteString(value)
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	// Keep even an incomplete reservation: failing open could duplicate uploads.
+	if writeErr != nil {
+		return false, writeErr
+	}
+	if syncErr != nil {
+		return false, syncErr
+	}
+	if closeErr != nil {
+		return false, closeErr
+	}
+	s.data[key] = value
+	return true, nil
+}
+
+func (s *ScopedStorage) SetIfAbsent(key, value string) (bool, error) {
+	base, ok := s.base.(interface {
+		SetIfAbsent(string, string) (bool, error)
+	})
+	if !ok {
+		return false, fmt.Errorf("底层任务存储不支持原子预约")
+	}
+	return base.SetIfAbsent(s.scopeKey(key), value)
+}
+
 // Get 获取带命名空间的值
 func (s *ScopedStorage) Get(key string) (string, error) {
 	return s.base.Get(s.scopeKey(key))

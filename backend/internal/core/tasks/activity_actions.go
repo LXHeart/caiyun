@@ -57,7 +57,10 @@ func newActivityActions(client *http.Client, log *logger.Logger) *activityAction
 }
 
 func (a *activityActions) setStorage(store Storage) {
-	a.storage = store
+	if store != nil {
+		a.storage = store
+		a.api.SetNineGridStorage(store)
+	}
 }
 
 func (a *activityActions) setAccountContext(phone, authToken string) {

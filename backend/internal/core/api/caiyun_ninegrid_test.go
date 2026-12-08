@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -17,6 +18,7 @@ import (
 )
 
 func TestNineGridRendersNinePicturesAndOfficialCoverGeometry(t *testing.T) {
+	t.Setenv("CAIYUN_NATIVE_EVENT_REPORTING_ENABLED", "true")
 	inputs := make([]image.Image, 9)
 	for i := range inputs {
 		inputs[i] = image.NewUniform(color.RGBA{R: uint8(20 + i*20), G: 80, B: 160, A: 255})
@@ -51,46 +53,16 @@ func TestNineGridRendersNinePicturesAndOfficialCoverGeometry(t *testing.T) {
 }
 
 func TestNineGridSavesRealFilesAuditsAndReportsDynamic(t *testing.T) {
-	for _, failure := range []string{"", "audit rejected", "audit missing", "file missing", "dynamic rejected", "record missing", "record incomplete", "event rejected", "event receipt missing"} {
+	t.Setenv("CAIYUN_NATIVE_EVENT_REPORTING_ENABLED", "true")
+	for _, failure := range []string{"", "audit rejected", "audit missing", "file missing", "dynamic rejected", "record missing", "record incomplete"} {
 		t.Run(failure, func(t *testing.T) {
 			created := map[string]int{}
 			audits, dynamics, tagged := 0, 0, 0
 			events := 0
 			client := corehttp.NewClient(corehttp.WithTransport(mailRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 				if req.URL.Hostname() == "dc.cmicapm.com" {
-					if len(created) != 11 || audits != 1 || dynamics != 1 || (failure != "" && !strings.HasPrefix(failure, "event")) {
-						t.Fatal("event emitted without verified real artwork")
-					}
 					events++
-					if req.URL.Path == "/webid" {
-						return mailTestResponse(req, 200, `{"e":0,"web_id":"fixture-web"}`), nil
-					}
-					var batch []struct {
-						Events []struct {
-							Name   string `json:"event"`
-							Params string `json:"params"`
-						} `json:"events"`
-					}
-					if req.URL.Path != "/list" || json.NewDecoder(req.Body).Decode(&batch) != nil || len(batch) != 1 || len(batch[0].Events) != 2 || batch[0].Events[0].Name != "aitool_success" || batch[0].Events[1].Name != "aitool_picsave_result" {
-						t.Fatal("missing official nine-grid events")
-					}
-					var params map[string]interface{}
-					_ = json.Unmarshal([]byte(batch[0].Events[0].Params), &params)
-					if params["submodule_id"] != "026" || params["aitool_id"] != float64(15) || params["sub_module"] != "朋友圈9图" || params["user_domain_id"] != "fixture" {
-						t.Fatal("nine-grid attribution differs from the official page")
-					}
-					var saved map[string]interface{}
-					_ = json.Unmarshal([]byte(batch[0].Events[1].Params), &saved)
-					if saved["page_title"] != "朋友圈9图" || saved["sub_module"] != "朋友圈9图" || saved["save_type"] != "保存到云盘" || saved["save_result"] != "全部保存成功" {
-						t.Fatal("save event differs from the official result route")
-					}
-					if failure == "event rejected" {
-						return mailTestResponse(req, 200, `{"e":9}`), nil
-					}
-					if failure == "event receipt missing" {
-						return mailTestResponse(req, 200, `{}`), nil
-					}
-					return mailTestResponse(req, 200, `{"e":0}`), nil
+					t.Fatal("identity telemetry must never be sent")
 				}
 				var body map[string]interface{}
 				_ = json.NewDecoder(req.Body).Decode(&body)
@@ -177,11 +149,14 @@ func TestNineGridSavesRealFilesAuditsAndReportsDynamic(t *testing.T) {
 			})))
 			client.SetJWTToken("h." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":{"userDomainId":"fixture"}}`)) + ".s")
 			client.SetMarketAccount("13800000000")
-			result, err := NewCaiyunAPI(client).completeNineGridTask(func(time.Duration) {})
+			store := newNineGridMemoryStorage()
+			job := NewCaiyunAPI(client)
+			job.SetNineGridStorage(store)
+			result, err := job.completeNineGridTask(func(time.Duration) {})
 			if (err != nil) != (failure != "") {
 				t.Fatalf("failure=%q err=%v", failure, err)
 			}
-			if failure == "" && (result == nil || !result.FilesVerified || !result.AuditVerified || !result.DynamicAccepted || !result.DynamicVerified || !result.EventAccepted || result.DynamicID != "verified-dynamic" || events != 2) {
+			if failure == "" && (result == nil || !result.FilesVerified || !result.AuditVerified || !result.DynamicAccepted || !result.DynamicVerified || result.DynamicID != "verified-dynamic" || events != 0) {
 				t.Fatal(result)
 			}
 			if strings.HasPrefix(failure, "audit") && (dynamics != 0 || len(created) != 1) {
@@ -193,9 +168,26 @@ func TestNineGridSavesRealFilesAuditsAndReportsDynamic(t *testing.T) {
 			if failure != "" && !strings.HasPrefix(failure, "event") && events != 0 {
 				t.Fatal("reported a failed or unverified generation")
 			}
-			if strings.HasPrefix(failure, "event") && (result == nil || !result.DynamicVerified || result.EventAccepted || len(result.FileIDs) != 11) {
-				t.Fatal("collector failure must retain real output without confirming the event")
+
+			// A new API object simulates another activity/run after a worker restart.
+			// Readback lag can recover; all other partial mutations must stay guarded.
+			createdBefore, dynamicsBefore := len(created), dynamics
+			oldFailure := failure
+			failure = ""
+			retry := NewCaiyunAPI(client)
+			retry.SetNineGridStorage(store)
+			resumed, retryErr := retry.completeNineGridTask(func(time.Duration) {})
+			if oldFailure == "" || strings.HasPrefix(oldFailure, "record") {
+				if retryErr != nil || resumed == nil || !resumed.Reused || !resumed.DynamicVerified {
+					t.Fatalf("resume=%+v err=%v", resumed, retryErr)
+				}
+			} else if !errors.Is(retryErr, ErrNineGridNeedsReview) {
+				t.Fatalf("partial output should block new writes: %v", retryErr)
 			}
+			if len(created) != createdBefore || dynamics != dynamicsBefore || events != 0 {
+				t.Fatal("retry duplicated artwork or sent telemetry")
+			}
+
 		})
 	}
 }

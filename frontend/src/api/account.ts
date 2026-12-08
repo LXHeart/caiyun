@@ -18,6 +18,8 @@ import type {
   ResetUserPasswordRequest as ResetUserPasswordRequestContract,
   SmsLoginRequest as SmsLoginRequestContract,
   SmsSendRequest as SmsSendRequestContract,
+  SmsCapabilities,
+  SmsCaptcha,
   SmsSendResult as SmsSendResultContract,
   SmsStatus as SmsStatusContract,
   TaskConfig as TaskConfigContract,
@@ -108,13 +110,17 @@ export function triggerAccountTask(id: number): Promise<OperationResponse> {
 }
 
 // 短信验证码 DTO 由 OpenAPI 生成；响应保留统一 API 信封以携带 code/message。
+export type { SmsCaptcha }
+export function getSmsCapabilities(): Promise<ApiResponse<SmsCapabilities>> {
+  return request({url: '/api/v1/accounts/sms/capabilities', method: 'get'})
+}
 export type SmsSendResponse = ApiResponse<SmsSendResultContract>
 export type SmsStatusResponse = ApiResponse<SmsStatusContract>
 export type SmsLoginRequest = SmsLoginRequestContract
 
 // 发送短信验证码
-export function sendSmsCode(phone: string, force = false): Promise<SmsSendResponse> {
-  const data: SmsSendRequestContract = { phone, force }
+export function sendSmsCode(phone: string, force = false, taskId?: string, offset?: number): Promise<SmsSendResponse> {
+  const data: SmsSendRequestContract = { phone, force, task_id: taskId, offset }
   return request<SmsSendResponse>({
     url: '/api/v1/accounts/sms/send',
     method: 'post',

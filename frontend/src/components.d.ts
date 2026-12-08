@@ -100,6 +100,7 @@ declare module 'vue' {
     RouterView: typeof import('vue-router')['RouterView']
     SearchForm: typeof import('./components/SearchForm.vue')['default']
     SegmentedControl: typeof import('./components/ui/SegmentedControl.vue')['default']
+    SmsCaptcha: typeof import('./components/account/SmsCaptcha.vue')['default']
     StatCard: typeof import('./components/StatCard.vue')['default']
     TaskDailySummary: typeof import('./components/TaskDailySummary.vue')['default']
     TaskStatusMonitor: typeof import('./components/TaskStatusMonitor.vue')['default']

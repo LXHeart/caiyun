@@ -18,11 +18,11 @@ func (api *CaiyunAPI) CreateTaskKnowledgeBase() error {
 	return api.createTaskKnowledgeBase(time.Now())
 }
 
-// CreateFunAIKnowledgeBase follows the verified App creation flow, including
-// its official create-click event. Only the activity's later readback confirms
-// task completion; neither the event receipt nor the baseId is a completion bit.
-// A different set of participating modules gets a new real action rather than
-// replaying a creation event for a library made before that entry was registered.
+// CreateFunAIKnowledgeBase creates a private library without identity telemetry.
+// Only the activity's later readback confirms task completion; a baseId alone
+// is not a completion bit.
+// A different set of participating modules gets its own private library;
+// repeated runs for the same set reuse the confirmed same-day library.
 func (api *CaiyunAPI) CreateFunAIKnowledgeBase(moduleIDs ...string) error {
 	now := time.Now()
 	name := taskKnowledgeBaseName(now, "101") + "-App"
@@ -44,9 +44,7 @@ func (api *CaiyunAPI) CreateFunAIKnowledgeBase(moduleIDs ...string) error {
 		sum := sha256.Sum256([]byte(strings.Join(ids, "\n")))
 		name += fmt.Sprintf("%x", sum)[:5]
 	}
-	return api.createKnowledgeBaseWithEntry("101", name, func() error {
-		return api.reportKnowledgeCreateEvent(now)
-	})
+	return api.createNamedKnowledgeBase("101", name)
 }
 
 func (api *CaiyunAPI) createTaskKnowledgeBase(now time.Time) error {
@@ -66,10 +64,6 @@ func (api *CaiyunAPI) createKnowledgeBaseForSource(now time.Time, source string)
 }
 
 func (api *CaiyunAPI) createNamedKnowledgeBase(source, name string) error {
-	return api.createKnowledgeBaseWithEntry(source, name, nil)
-}
-
-func (api *CaiyunAPI) createKnowledgeBaseWithEntry(source, name string, beforeCreate func() error) error {
 	if strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > 25 {
 		return fmt.Errorf("知识库名称必须为1至25个字符")
 	}
@@ -126,11 +120,6 @@ func (api *CaiyunAPI) createKnowledgeBaseWithEntry(source, name string, beforeCr
 			return err
 		}
 		payload["profilePhoto"] = photo
-	}
-	if beforeCreate != nil {
-		if err := beforeCreate(); err != nil {
-			return err
-		}
 	}
 	resp, err := api.client.Post(
 		AIYunURL+"/api/outer/assistant/knowledge/personal/v2/base/create",

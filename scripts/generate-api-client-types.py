@@ -49,6 +49,8 @@ CORE_OPENAPI_SCHEMAS = [
     "UpdateExchangeTaskRequest",
     "UpdateProductsRequest",
     "SmsSendRequest",
+    "SmsCaptcha",
+    "SmsCapabilities",
     "SmsSendResult",
     "SmsStatus",
     "SmsLoginRequest",
@@ -127,6 +129,8 @@ def ts_type(schema: dict[str, Any]) -> str:
     kind = schema.get("type")
     if isinstance(kind, list):
         return " | ".join("null" if value == "null" else ts_type({"type": value}) for value in kind)
+    if kind == "null":
+        return "null"
     if kind == "string":
         return "string"
     if kind in {"integer", "number"}:

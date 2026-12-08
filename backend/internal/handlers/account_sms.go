@@ -2,240 +2,281 @@ package handlers
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
+	"regexp"
 	"strings"
+	"time"
 
 	"caiyun/internal/core/sms"
 	"caiyun/internal/dto"
 	"caiyun/internal/models"
 	"caiyun/internal/services"
-	"caiyun/internal/utils"
 	apiresponse "caiyun/pkg/response"
-
 	"github.com/gin-gonic/gin"
 )
 
-func (h *AccountHandler) SendSmsCode(c *gin.Context) {
-	userID, ok := getUserID(c)
+var smsTaskRe = regexp.MustCompile(`^[a-f0-9]{32}$`)
+var smsOTPRe = regexp.MustCompile(`^[0-9]{6}$`)
+
+func (h *AccountHandler) SmsCapabilities(c *gin.Context) {
+	if _, ok := getUserID(c); !ok {
+		return
+	}
+	enabled := sms.OfficialEnabled() && h.redisCache != nil
+	c.Header("Cache-Control", "no-store")
+	apiresponse.Success(c, gin.H{"enabled": enabled, "provider": "china_mobile_direct", "manual_captcha": true, "message": "手机号和验证码仅由本服务器提交至移动云盘官方接口；不支持的风控请使用官方客户端"})
+}
+
+func (h *AccountHandler) smsReady(c *gin.Context) bool {
+	c.Header("Cache-Control", "no-store")
+	if !sms.OfficialEnabled() || h.redisCache == nil {
+		respondError(c, http.StatusServiceUnavailable, "官方直连短信登录暂不可用")
+		return false
+	}
+	return true
+}
+
+func smsRandomID() (string, error) {
+	b := make([]byte, 16)
+	_, err := rand.Read(b)
+	return hex.EncodeToString(b), err
+}
+func smsPhoneKey(phone string) string {
+	sum := sha256.Sum256([]byte(phone))
+	return hex.EncodeToString(sum[:])
+}
+func smsActiveKey(phone string) string { return "sms_direct_active:" + smsPhoneKey(phone) }
+
+// The phone lease prevents overlapping official challenges, even across users.
+// No OTP, token or upstream response is ever persisted in a session.
+func (h *AccountHandler) smsLock(phone string) (func(), error) {
+	token, err := smsRandomID()
+	if err != nil {
+		return nil, err
+	}
+	key := "sms_direct_lock:" + smsPhoneKey(phone)
+	ok, err := h.redisCache.SetNX(key, token, 90*time.Second)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
+		return nil, errors.New("busy")
+	}
+	return func() { _, _ = h.redisCache.DelIfValue(key, token) }, nil
+}
+
+func (h *AccountHandler) smsStore(session *smsSession) error {
+	ttl := time.Until(session.CreatedAt.Add(smsSessionTTL))
+	if ttl <= 0 {
+		return errors.New("expired")
+	}
+	return h.redisCache.Set(smsSessionKey(session.UserID, session.TaskID), session, ttl)
+}
+
+func (h *AccountHandler) directSession(user uint, task, phone string) (*smsSession, error) {
+	if !smsTaskRe.MatchString(task) {
+		return nil, errors.New("invalid")
+	}
+	s, err := h.loadSMSSession(user, task)
+	if err != nil {
+		return nil, err
+	}
+	if (phone != "" && s.Phone != phone) || !time.Now().Before(s.CreatedAt.Add(smsSessionTTL)) || s.State == "consumed" || s.State == "failed" || s.State == "verifying" {
+		return nil, errors.New("invalid")
+	}
+	var active string
+	if h.redisCache.Get(smsActiveKey(s.Phone), &active) != nil || active != task {
+		return nil, errors.New("superseded")
+	}
+	return s, nil
+}
+
+func (h *AccountHandler) smsSendLimit(user uint, phone string) bool {
+	for _, l := range []struct {
+		key    string
+		n      int
+		window time.Duration
+	}{
+		{"sms_direct_phone:" + smsPhoneKey(phone), 1, time.Minute},
+		{fmt.Sprintf("sms_direct_user:%d", user), 5, 10 * time.Minute},
+		{"sms_direct_daily:" + smsPhoneKey(phone), 10, 24 * time.Hour},
+	} {
+		ok, _, _, err := h.redisCache.RateLimitCheck(l.key, l.n, l.window)
+		if err != nil || !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *AccountHandler) SendSmsCode(c *gin.Context) {
+	user, ok := getUserID(c)
+	if !ok || !h.smsReady(c) {
 		return
 	}
 	var req SendSmsCodeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, http.StatusBadRequest, "请输入手机号")
+	if c.ShouldBindJSON(&req) != nil {
+		respondError(c, 400, "请输入手机号")
 		return
 	}
 	req.Phone = strings.TrimSpace(req.Phone)
-
-	// 验证手机号格式（11 位，以 1 开头）
 	if !phoneRe.MatchString(req.Phone) {
-		respondError(c, http.StatusBadRequest, "手机号格式不正确")
+		respondError(c, 400, "手机号格式不正确")
 		return
 	}
-
-	// 检查发送频率限制（优先使用 Redis 分布式限流，回退到内存限流）
-	if err := h.accountService.CheckSMSLoginAllowedContext(c.Request.Context(), userID, req.Phone, req.Force); err != nil {
+	if req.Offset != nil && req.TaskID == "" {
+		respondError(c, 400, "请先获取滑块会话")
+		return
+	}
+	if err := h.accountService.CheckSMSLoginAllowedContext(c.Request.Context(), user, req.Phone, req.Force); err != nil {
 		respondAccountWriteError(c, err)
 		return
 	}
-	allowed, waitTime := h.checkSMSRateLimit(userID, req.Phone)
-	if !allowed {
-		log.Printf("[SendSmsCode] 触发频率限制 phone=%s wait=%s", utils.MaskPhone(req.Phone), waitTime)
-		respondError(c, http.StatusTooManyRequests, fmt.Sprintf("操作过于频繁，请等待%s后再试", waitTime))
-		return
-	}
-
-	// 调用 SMS API 发送验证码
-	taskID, err := sms.SendCodeContext(c.Request.Context(), req.Phone)
+	unlock, err := h.smsLock(req.Phone)
 	if err != nil {
-		log.Printf("[SendSmsCode] 发送验证码失败 phone=%s: %v", utils.MaskPhone(req.Phone), err)
-		h.resetSMSRateLimit(userID, req.Phone)
-		// 提供更友好的错误提示
-		errMsg := err.Error()
-		if strings.Contains(errMsg, "请求失败") || strings.Contains(errMsg, "连接") {
-			errMsg = "短信服务暂时不可用，请稍后重试或联系管理员"
-		} else if strings.Contains(errMsg, "频率") {
-			errMsg = "发送过于频繁，请稍后再试"
-		} else {
-			errMsg = "短信服务暂时不可用，请稍后重试或联系管理员"
+		respondError(c, 429, "短信会话正忙或存储不可用，请稍后重试")
+		return
+	}
+	defer unlock()
+	var session *smsSession
+	if req.TaskID != "" {
+		session, err = h.directSession(user, req.TaskID, req.Phone)
+		if err != nil || session.State != "captcha" || session.Force != req.Force || req.Offset == nil || *req.Offset < 0 || *req.Offset > session.MaxOffset || session.CaptchaAttempts >= 5 {
+			respondError(c, 400, "滑块会话无效或已过期，请重新获取验证码")
+			return
 		}
-		respondError(c, http.StatusInternalServerError, errMsg)
+		session.CaptchaAttempts++
+	} else {
+		if !h.smsSendLimit(user, req.Phone) {
+			respondError(c, 429, "发送过于频繁，请至少等待一分钟；每用户十分钟最多五次")
+			return
+		}
+		task, e := smsRandomID()
+		if e != nil {
+			respondError(c, 503, "短信会话创建失败")
+			return
+		}
+		session = &smsSession{UserID: user, TaskID: task, Phone: req.Phone, Force: req.Force, CreatedAt: time.Now(), State: "pending"}
+		if h.redisCache.Set(smsActiveKey(req.Phone), task, smsSessionTTL) != nil {
+			respondError(c, 503, "短信会话存储不可用")
+			return
+		}
+	}
+	// Persist the attempt before the side effect; a disconnect is not retried.
+	session.State = "pending"
+	if h.smsStore(session) != nil {
+		respondError(c, 503, "短信会话存储不可用")
 		return
 	}
-
-	// 如果taskID为空，说明SMS服务没有返回会话ID
-	if taskID == "" {
-		log.Printf("[SendSmsCode] SMS服务未返回task_id phone=%s", utils.MaskPhone(req.Phone))
-		h.resetSMSRateLimit(userID, req.Phone)
-		respondError(c, http.StatusInternalServerError, "短信服务异常：未获取到验证码会话ID，请稍后重试或联系管理员")
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
+	defer cancel()
+	err = h.officialSMS.Send(ctx, req.Phone, req.Offset)
+	var challenge *sms.Challenge
+	var needed *sms.CaptchaRequired
+	if errors.As(err, &needed) && session.CaptchaAttempts < 5 {
+		challenge, err = h.officialSMS.Captcha(ctx, req.Phone)
+		if err == nil {
+			session.State = "captcha"
+			session.MaxOffset = challenge.Width - challenge.PuzzleWidth
+		}
+	} else if err == nil {
+		session.State = "completed"
+	}
+	if err != nil {
+		session.State = "failed"
+	}
+	if h.smsStore(session) != nil {
+		respondError(c, 503, "短信会话保存失败，请等待一分钟后重新获取")
 		return
 	}
-	if err := h.saveSMSSession(userID, taskID, req.Phone); err != nil {
-		log.Printf("[SendSmsCode] 保存验证码会话失败 user_id=%d phone=%s: %v", userID, utils.MaskPhone(req.Phone), err)
-		h.resetSMSRateLimit(userID, req.Phone)
-		respondError(c, http.StatusInternalServerError, "短信服务异常：验证码会话保存失败，请稍后重试")
+	if err != nil {
+		respondError(c, 502, sms.SafeError(err))
 		return
 	}
-
-	apiresponse.SuccessWithMessage(c, "验证码已发送", map[string]string{
-		"phone":   req.Phone,
-		"task_id": taskID,
-	})
+	apiresponse.Success(c, gin.H{"phone": req.Phone, "task_id": session.TaskID, "status": session.State, "captcha": challenge, "retry_after": 60, "expires_at": session.CreatedAt.Add(smsSessionTTL)})
 }
-
-// GetSmsStatus 查询验证码发送状态
-// @Summary 查询验证码发送状态
-// @Tags 账号管理
-// @Accept json
-// @Produce json
-// @Param task_id path string true "验证码会话ID"
-// @Success 200 {object} map[string]interface{}
-// @Failure 400 {object} ErrorResponse
-// @Router /api/accounts/sms/status/{task_id} [get]
 
 func (h *AccountHandler) GetSmsStatus(c *gin.Context) {
-	userID, ok := getUserID(c)
-	if !ok {
+	user, ok := getUserID(c)
+	if !ok || !h.smsReady(c) {
 		return
 	}
-	taskID := strings.TrimSpace(c.Param("task_id"))
-	if taskID == "" || len(taskID) > 128 {
-		respondError(c, http.StatusBadRequest, "验证码会话ID不正确")
-		return
-	}
-	session, err := h.loadSMSSession(userID, taskID)
+	session, err := h.directSession(user, strings.TrimSpace(c.Param("task_id")), "")
 	if err != nil {
-		respondError(c, http.StatusNotFound, "验证码会话不存在或已过期，请重新发送验证码")
+		respondError(c, 404, "验证码会话不存在或已过期，请重新获取")
 		return
 	}
-	phone := session.Phone
-
-	// 调用SMS API查询状态
-	statusInfo, err := sms.GetCodeStatusContext(c.Request.Context(), phone)
-	if err != nil {
-		log.Printf("[GetSmsStatus] 查询状态失败 phone=%s: %v", utils.MaskPhone(phone), err)
-		errMsg, retryable := normalizeSMSStatusError(err.Error())
-		if retryable {
-			h.resetSMSRateLimit(userID, phone)
-		}
-		apiresponse.Success(c, map[string]interface{}{
-			"phone":     phone,
-			"status":    "failed",
-			"task_id":   taskID,
-			"retryable": retryable,
-			"message":   errMsg,
-		})
-		return
-	}
-
-	retryable := false
-	statusMessage := ""
-	switch statusInfo.Status {
-	case "failed":
-		retryable = true
-		statusMessage = "验证码发送失败，请重新发送"
-	case "timeout":
-		retryable = true
-		statusMessage = "验证码识别超时，请重新发送"
-	case "completed":
-		statusMessage = "验证码发送成功，请输入验证码"
-	}
-	if retryable {
-		h.resetSMSRateLimit(userID, phone)
-	}
-
-	apiresponse.Success(c, map[string]interface{}{
-		"phone":     phone,
-		"task_id":   taskID,
-		"status":    statusInfo.Status,
-		"retryable": retryable,
-		"message":   statusMessage,
-	})
+	apiresponse.Success(c, gin.H{"phone": session.Phone, "task_id": session.TaskID, "status": session.State, "retryable": false, "message": "", "expires_at": session.CreatedAt.Add(smsSessionTTL)})
 }
 
-// SmsLogin 短信验证码登录并创建账号
-// @Summary 短信验证码登录
-// @Tags 账号管理
-// @Accept json
-// @Produce json
-// @Param request body SmsLoginRequest true "短信登录请求"
-// @Success 200 {object} dto.AccountResponse
-// @Failure 400 {object} ErrorResponse
-// @Router /api/accounts/sms/verify [post]
 func (h *AccountHandler) SmsLogin(c *gin.Context) {
-	userID, ok := getUserID(c)
-	if !ok {
+	user, ok := getUserID(c)
+	if !ok || !h.smsReady(c) {
 		return
 	}
-
 	var req SmsLoginRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, http.StatusBadRequest, "请输入手机号、验证码，并先发送验证码获取会话")
+	if c.ShouldBindJSON(&req) != nil {
+		respondError(c, 400, "请输入手机号、六位验证码和验证码会话")
 		return
 	}
 	req.Phone = strings.TrimSpace(req.Phone)
-	req.TaskID = strings.TrimSpace(req.TaskID)
-
-	// 验证手机号格式
-	if !phoneRe.MatchString(req.Phone) {
-		respondError(c, http.StatusBadRequest, "手机号格式不正确")
+	req.SmsCode = strings.TrimSpace(req.SmsCode)
+	if !phoneRe.MatchString(req.Phone) || !smsOTPRe.MatchString(req.SmsCode) || !smsTaskRe.MatchString(req.TaskID) {
+		respondError(c, 400, "手机号、验证码或会话格式不正确")
 		return
 	}
-	if req.TaskID == "" || len(req.TaskID) > 128 {
-		respondError(c, http.StatusBadRequest, "验证码会话ID不正确，请先发送验证码")
+	unlock, err := h.smsLock(req.Phone)
+	if err != nil {
+		respondError(c, 429, "短信会话正忙或存储不可用，请稍后重试")
 		return
 	}
-	session, err := h.loadSMSSession(userID, req.TaskID)
-	if err != nil || session.Phone != req.Phone {
-		respondError(c, http.StatusBadRequest, "验证码会话与手机号不匹配，请重新发送验证码")
+	defer unlock()
+	session, err := h.directSession(user, req.TaskID, req.Phone)
+	if err != nil || session.State != "completed" || session.Force != req.Force || session.VerifyAttempts >= 5 {
+		respondError(c, 400, "验证码会话无效或已过期，请重新获取")
 		return
 	}
-
-	// 调用SMS API验证验证码，获取authorization
-	credentialVerified := false
-	account, err := h.accountService.WithSMSLoginContext(c.Request.Context(), userID, req.Phone, req.Force, func(ctx context.Context) (*models.Account, error) {
-		authorization, err := sms.VerifyCodeContext(ctx, req.Phone, req.SmsCode, req.TaskID)
-		if err != nil {
-			return nil, err
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
+	defer cancel()
+	verified := false
+	account, err := h.accountService.WithSMSLoginContext(ctx, user, req.Phone, session.Force, func(ctx context.Context) (*models.Account, error) {
+		session.VerifyAttempts++
+		session.State = "verifying"
+		if h.smsStore(session) != nil {
+			return nil, sms.ErrOfficialUnavailable
 		}
-		credentialVerified = true
-		return h.accountService.CreateAccountContext(ctx, userID, &services.CreateAccountRequest{
-			Phone: req.Phone, Auth: authorization, Remark: req.Remark,
-		})
+		authorization, e := h.officialSMS.Verify(ctx, req.Phone, req.SmsCode)
+		if e != nil {
+			// Only a known rejected code may be retried. Transport ambiguity, risk
+			// checks and protocol changes fail closed instead of replaying a login.
+			session.State = "failed"
+			if errors.Is(e, sms.ErrOfficialCode) && session.VerifyAttempts < 5 {
+				session.State = "completed"
+			}
+			if h.smsStore(session) != nil {
+				return nil, sms.ErrOfficialUnavailable
+			}
+			return nil, e
+		}
+		session.State = "consumed"
+		if h.smsStore(session) != nil {
+			return nil, sms.ErrOfficialUnavailable
+		}
+		verified = true
+		return h.accountService.CreateAccountContext(ctx, user, &services.CreateAccountRequest{Phone: req.Phone, Auth: authorization, Remark: req.Remark})
 	})
 	if err != nil {
-		if credentialVerified {
+		if verified || errors.Is(err, services.ErrActiveAccountLogin) || errors.Is(err, services.ErrAccountLoginBusy) {
 			respondAccountWriteError(c, err)
 			return
 		}
-		if errors.Is(err, services.ErrActiveAccountLogin) || errors.Is(err, services.ErrAccountLoginBusy) {
-			respondAccountWriteError(c, err)
-			return
-		}
-		log.Printf("[SmsLogin] 验证失败 phone=%s: %v", utils.MaskPhone(req.Phone), err)
-		// 提供更友好的错误提示
-		errMsg := err.Error()
-		if strings.Contains(errMsg, "请求失败") || strings.Contains(errMsg, "连接") {
-			errMsg = "短信服务暂时不可用，请稍后重试"
-		} else if strings.Contains(errMsg, "验证码错误") || strings.Contains(errMsg, "不正确") {
-			errMsg = "验证码错误，请检查后重试"
-		} else if strings.Contains(errMsg, "过期") || strings.Contains(errMsg, "失效") {
-			h.resetSMSRateLimit(userID, req.Phone)
-			errMsg = "验证码已过期，请重新获取"
-		} else if strings.Contains(errMsg, "未找到") || strings.Contains(errMsg, "不存在") {
-			h.resetSMSRateLimit(userID, req.Phone)
-			errMsg = "验证码会话不存在，请重新发送验证码"
-		} else {
-			errMsg = "验证码验证失败，请稍后重试"
-		}
-		respondError(c, http.StatusBadRequest, errMsg)
+		respondError(c, 400, sms.SafeError(err))
 		return
 	}
-
-	_ = h.deleteSMSSession(userID, req.TaskID)
-
 	apiresponse.Success(c, dto.ToAccountResponse(account))
 }

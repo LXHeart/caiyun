@@ -118,8 +118,8 @@ func (t *FunAITask) Run() error {
 				}
 				if !knowledgeAttempted {
 					knowledgeAttempted = true
-					// The App creation flow includes the official attributed click
-					// and a real private library, then asynchronous activity readback.
+					// Create a private library without identity telemetry, then
+					// read back the activity state independently.
 					actionErr := t.api.CreateFunAIKnowledgeBase(knowledgeModuleIDs...)
 					knowledgeErr = actionErr
 					if actionErr != nil {
@@ -253,8 +253,8 @@ func (t *FunAITask) Run() error {
 		return latest, errors.Join(refreshIssues...)
 	}
 	latestModules, refreshErr := refresh()
-	// The real create event is credited asynchronously (about seven seconds in
-	// the authorized live check). Poll records only, never repeat the action.
+	// Business task records may settle asynchronously. Poll actual activity
+	// state only; never invent credit or repeat a creation to force confirmation.
 	for retry := 0; ((knowledgeAttempted && knowledgeErr == nil) || (nineGridAttempted && nineGridErr == nil)) && refreshErr == nil && retry < 5 && pendingFunAIRecordedActions(attempted, latestModules); retry++ {
 		wait(3 * time.Second)
 		latestModules, refreshErr = refresh()

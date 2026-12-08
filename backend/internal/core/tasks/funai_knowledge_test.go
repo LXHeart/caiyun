@@ -11,6 +11,7 @@ import (
 )
 
 func TestFunAIKnowledgeRegistersBothEntriesBeforeOneActionAndUsesEachServerRecord(t *testing.T) {
+	t.Setenv("CAIYUN_NATIVE_EVENT_REPORTING_ENABLED", "true")
 	for _, scenario := range []struct {
 		name          string
 		main          int
@@ -76,8 +77,8 @@ func TestFunAIKnowledgeRegistersBothEntriesBeforeOneActionAndUsesEachServerRecor
 					case "/api/outer/assistant/knowledge/personal/v2/base/profilePhoto/list":
 						return `{"code":"0000","data":[{"photoId":"official-default","type":1}]}`
 					case "/api/outer/assistant/knowledge/personal/v2/base/create":
-						if events != 2 {
-							t.Fatal("missing official attribution")
+						if events != 0 {
+							t.Fatal("unexpected identity telemetry")
 						}
 						creates++
 						return `{"code":"0000","data":{"base":{"baseId":"owned"}}}`
@@ -95,7 +96,7 @@ func TestFunAIKnowledgeRegistersBothEntriesBeforeOneActionAndUsesEachServerRecor
 			if err := task.Run(); err != nil {
 				t.Fatal(err)
 			}
-			if creates != 1 || events != 2 || waits != scenario.wantWaits || task.Pending() != scenario.wantPending || !strings.Contains(task.Message(), fmt.Sprintf("服务端确认新完成%d项", scenario.wantNew)) {
+			if creates != 1 || events != 0 || waits != scenario.wantWaits || task.Pending() != scenario.wantPending || !strings.Contains(task.Message(), fmt.Sprintf("服务端确认新完成%d项", scenario.wantNew)) {
 				t.Fatalf("creates=%d events=%d waits=%d pending=%v message=%s", creates, events, waits, task.Pending(), task.Message())
 			}
 		})
@@ -103,6 +104,7 @@ func TestFunAIKnowledgeRegistersBothEntriesBeforeOneActionAndUsesEachServerRecor
 }
 
 func TestFunAIKnowledgeEntryFailureDoesNotCreateLibrary(t *testing.T) {
+	t.Setenv("CAIYUN_NATIVE_EVENT_REPORTING_ENABLED", "true")
 	job := taskStepTestJob(t, func(req *http.Request) string {
 		switch {
 		case strings.HasPrefix(req.URL.Path, "/deviceprofile/"), strings.HasPrefix(req.URL.Path, "/portal/"):
@@ -128,6 +130,7 @@ func TestFunAIKnowledgeEntryFailureDoesNotCreateLibrary(t *testing.T) {
 }
 
 func TestFunAIKnowledgeAlreadyCompleteDoesNotRegisterReportOrCreate(t *testing.T) {
+	t.Setenv("CAIYUN_NATIVE_EVENT_REPORTING_ENABLED", "true")
 	job := taskStepTestJob(t, func(req *http.Request) string {
 		switch {
 		case strings.HasPrefix(req.URL.Path, "/deviceprofile/"), strings.HasPrefix(req.URL.Path, "/portal/"):

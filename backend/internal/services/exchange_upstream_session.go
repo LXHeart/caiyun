@@ -41,8 +41,9 @@ func newExchangeHTTPSessionContext(ctx context.Context, account *models.Exchange
 	}
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{
-		Timeout: exchangeRequestTimeout,
-		Jar:     jar,
+		Timeout:       exchangeRequestTimeout,
+		Jar:           jar,
+		CheckRedirect: corehttp.SameOriginRedirect,
 	}
 
 	userAgent := coreapi.MarketUserAgent

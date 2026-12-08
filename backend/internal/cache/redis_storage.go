@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -40,6 +41,16 @@ func (rs *RedisStorage) Set(key, value string) error {
 	fullKey := rs.getKey(key)
 	// 设置24小时过期时间
 	return rs.cache.Set(fullKey, value, 24*time.Hour)
+}
+
+// SetIfAbsent uses the same JSON string encoding as Set/Get. A full-day TTL
+// retains ambiguous attempts across worker restarts and concurrent task runs.
+func (rs *RedisStorage) SetIfAbsent(key, value string) (bool, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return false, err
+	}
+	return rs.cache.SetNX(rs.getKey(key), string(data), 24*time.Hour)
 }
 
 // Delete 删除值

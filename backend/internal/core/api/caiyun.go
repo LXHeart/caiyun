@@ -25,11 +25,12 @@ type CaiyunAPI struct {
 	client           *http.Client
 	familyCircleBase string
 	signInBase       string
+	nineGridStore    NineGridStorage
 }
 
 // NewGPSignInAPI keeps the GP task table separate from the mobile task table.
 func NewGPSignInAPI(client *http.Client) *CaiyunAPI {
-	return &CaiyunAPI{client: client, signInBase: GPMarketURL}
+	return &CaiyunAPI{client: client, signInBase: GPMarketURL, nineGridStore: newNineGridMemoryStorage()}
 }
 func (api *CaiyunAPI) signInURL() string {
 	if api.signInBase != "" {
@@ -40,7 +41,7 @@ func (api *CaiyunAPI) signInURL() string {
 
 // NewCaiyunAPI 创建彩云 API 客户端
 func NewCaiyunAPI(client *http.Client) *CaiyunAPI {
-	return &CaiyunAPI{client: client}
+	return &CaiyunAPI{client: client, nineGridStore: newNineGridMemoryStorage()}
 }
 
 // CaiyunResponse 彩云 API 通用响应

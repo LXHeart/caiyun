@@ -1,6 +1,7 @@
 package services
 
 import (
+	corehttp "caiyun/internal/core/http"
 	"context"
 	"io"
 	"net/http"
@@ -21,7 +22,7 @@ func cloneExchangeWarmSession(base *exchangePreparedSession) *exchangePreparedSe
 	if base.http.client.Jar != nil {
 		jar.SetCookies(endpoint, base.http.client.Jar.Cookies(endpoint))
 	}
-	client := &http.Client{Timeout: base.http.client.Timeout, Transport: base.http.client.Transport, Jar: jar}
+	client := &http.Client{Timeout: base.http.client.Timeout, Transport: base.http.client.Transport, Jar: jar, CheckRedirect: corehttp.SameOriginRedirect}
 	session := *base.http
 	session.client = client
 	session.captchaTID = ""

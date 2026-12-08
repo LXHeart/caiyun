@@ -4,7 +4,9 @@ import (
 	"time"
 
 	"caiyun/internal/cache"
+	"caiyun/internal/core/sms"
 	"caiyun/internal/services"
+	"context"
 )
 
 type AccountHandler struct {
@@ -13,6 +15,13 @@ type AccountHandler struct {
 	operationService *services.OperationService
 	smsRateLimiter   *SMSRateLimiter   // 短信发送频率限制器
 	redisCache       *cache.RedisCache // 分布式限流用，nil 时回退到内存
+	officialSMS      officialSMSClient
+}
+
+type officialSMSClient interface {
+	Send(context.Context, string, *int) error
+	Captcha(context.Context, string) (*sms.Challenge, error)
+	Verify(context.Context, string, string) (string, error)
 }
 
 // NewAccountHandler 创建账号处理器
@@ -26,6 +35,7 @@ func NewAccountHandler(accountService *services.AccountService, taskService *ser
 		taskService:    taskService,
 		smsRateLimiter: NewSMSRateLimiter(5*time.Minute, 1), // 5 分钟内最多 1 次
 		redisCache:     rc,
+		officialSMS:    sms.NewOfficialClient(),
 	}
 	return handler
 }
