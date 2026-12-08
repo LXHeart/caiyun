@@ -352,6 +352,10 @@ export async function mockBackend(page: Page) {
       return fulfill(route, ok(adminUser))
     }
 
+    if (path === '/api/v1/operations' && method === 'GET') {
+      return fulfill(route, ok({ operations: Array.from(operations.values()) }))
+    }
+
     const operationCancelMatch = path.match(/^\/api\/v1\/operations\/([^/]+)\/cancel$/)
     if (operationCancelMatch && method === 'POST') {
       const operation = operations.get(operationCancelMatch[1]) || {}

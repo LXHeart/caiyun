@@ -101,6 +101,12 @@ func (r *TaskRunner) RunSelectedContext(ctx context.Context, taskCodes []string)
 	taskCodes = orderTaskCompletionPhases(taskCodes)
 
 	results := make([]TaskResult, 0, len(taskCodes))
+	record := func(result TaskResult) {
+		results = append(results, result)
+		if r.onResult != nil {
+			r.onResult(result)
+		}
+	}
 	if len(taskCodes) == 0 {
 		return results
 	}
@@ -112,18 +118,18 @@ func (r *TaskRunner) RunSelectedContext(ctx context.Context, taskCodes []string)
 			if taskType == "" {
 				taskType = code
 			}
-			results = append(results, TaskResult{TaskType: taskType, Status: "failed", Message: err.Error()})
+			record(TaskResult{TaskType: taskType, Status: "failed", Message: err.Error()})
 			break
 		}
 
 		normalizedCode := defaultTaskCatalog.Normalize(code)
 		if normalizedCode == "" {
-			results = append(results, TaskResult{TaskType: code, Status: "failed", Message: "任务编码为空"})
+			record(TaskResult{TaskType: code, Status: "failed", Message: "任务编码为空"})
 			continue
 		}
 
 		if r.disabledTasks != nil && r.disabledTasks[normalizedCode] {
-			results = append(results, TaskResult{TaskType: normalizedCode, Status: "skipped", Message: "任务已下架"})
+			record(TaskResult{TaskType: normalizedCode, Status: "skipped", Message: "任务已下架"})
 			continue
 		}
 
@@ -154,7 +160,7 @@ func (r *TaskRunner) RunSelectedContext(ctx context.Context, taskCodes []string)
 			result = &TaskResult{TaskType: normalizedCode, Status: "failed", Message: "任务返回为空"}
 		}
 		result.Message = version.Annotate(result.Message)
-		results = append(results, *result)
+		record(*result)
 	}
 
 	r.finalCloudCount, r.finalCloudKnown = r.getCurrentCloudCount()

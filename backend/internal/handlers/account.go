@@ -16,6 +16,11 @@ type AccountHandler struct {
 	smsRateLimiter   *SMSRateLimiter   // 短信发送频率限制器
 	redisCache       *cache.RedisCache // 分布式限流用，nil 时回退到内存
 	officialSMS      officialSMSClient
+	officialQR       officialQRClient
+}
+
+type officialQRClient interface {
+	PollQR(context.Context, string, string) (*sms.QRResult, error)
 }
 
 type officialSMSClient interface {
@@ -36,6 +41,7 @@ func NewAccountHandler(accountService *services.AccountService, taskService *ser
 		smsRateLimiter: NewSMSRateLimiter(5*time.Minute, 1), // 5 分钟内最多 1 次
 		redisCache:     rc,
 		officialSMS:    sms.NewOfficialClient(),
+		officialQR:     sms.NewOfficialClient(),
 	}
 	return handler
 }

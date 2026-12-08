@@ -1,5 +1,5 @@
 import request from './axios'
-import { unwrapOperationResponse, type ApiResponse, type OperationResponse } from './response'
+import { requireApiData, unwrapOperationResponse, type ApiResponse, type OperationResponse } from './response'
 
 export function newIdempotencyKey(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID()
@@ -13,6 +13,12 @@ export function operationQueuedMessage(_operation: OperationResponse, subject = 
 
 export function getOperation(id: string): Promise<OperationResponse> {
   return request<OperationResponse | ApiResponse<OperationResponse>>({ url: `/api/v1/operations/${encodeURIComponent(id)}`, method: 'get' }).then(unwrapOperationResponse)
+}
+export async function getRecentOperations(): Promise<OperationResponse[]> {
+  const response = await request<ApiResponse<{ operations: OperationResponse[] }>>({ url: '/api/v1/operations', method: 'get' })
+  const data = requireApiData(response, 'recent operations')
+  if (!Array.isArray(data.operations)) throw new Error('后台任务响应异常')
+  return data.operations
 }
 export function cancelOperation(id: string): Promise<OperationResponse> {
   return request<OperationResponse | ApiResponse<OperationResponse>>({ url: `/api/v1/operations/${encodeURIComponent(id)}/cancel`, method: 'post' }).then(unwrapOperationResponse)

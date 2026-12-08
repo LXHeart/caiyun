@@ -9,6 +9,8 @@ x-backend-image: &backend-image
 x-backend-environment: &backend-environment
   APP_ENV: ${APP_ENV:-production}
   COOKIE_SECURE: ${COOKIE_SECURE:-true}
+  CAIYUN_OFFICIAL_SMS_ENABLED: ${CAIYUN_OFFICIAL_SMS_ENABLED:-false}
+  CAIYUN_OFFICIAL_QR_ENABLED: ${CAIYUN_OFFICIAL_QR_ENABLED:-false}
   DB_AUTO_MIGRATE: "false"
   TASK_CONFIG_SYNC_ON_STARTUP: "false"
   DB_HOST: mysql

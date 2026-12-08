@@ -178,6 +178,13 @@ func (s *OperationService) GetForUser(ctx context.Context, id string, userID uin
 	return operation, err
 }
 
+func (s *OperationService) RecentForUser(ctx context.Context, userID uint) ([]*models.Operation, error) {
+	if s == nil || s.repo == nil || userID == 0 {
+		return nil, errors.New("operation user or repository is unavailable")
+	}
+	return s.repo.WithContext(ctx).RecentForUser(userID)
+}
+
 func (s *OperationService) Get(ctx context.Context, id string) (*models.Operation, error) {
 	if s == nil || s.repo == nil {
 		return nil, errors.New("operation service is not configured")

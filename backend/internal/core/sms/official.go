@@ -45,6 +45,9 @@ var (
 	ErrOfficialUnavailable = errors.New("移动云盘服务暂不可用，请稍后重试")
 	ErrOfficialProtocol    = errors.New("移动云盘响应格式已变化，请使用官方客户端登录")
 	ErrOfficialRisk        = errors.New("官方要求额外安全验证，请前往移动云盘官方客户端登录")
+	ErrOfficialCaptcha     = errors.New("官方要求阿里安全验证，当前短信登录暂不支持，请改用 APP 扫码登录")
+	ErrOfficialIP          = errors.New("移动云盘提示服务器 IP 访问异常，请稍后重试；扫码登录也可能受影响")
+	ErrOfficialRejected    = errors.New("移动云盘未接受本次请求，请稍后重试或使用 APP 扫码登录")
 	ErrOfficialCode        = errors.New("验证码错误或已过期，请检查后重试")
 	ErrOfficialRate        = errors.New("官方限制了请求频率，请稍后重试")
 	ErrOfficialPuzzle      = errors.New("滑块验证失败或已过期，请重新获取验证码")
@@ -100,6 +103,9 @@ func (r officialResponse) check() error {
 	if r.StatusCode == 429999001 {
 		return ErrOfficialRate
 	}
+	if r.StatusCode == 429999006 {
+		return ErrOfficialIP
+	}
 	if r.StatusCode != 0 && r.StatusCode != 200 {
 		return ErrOfficialRisk
 	}
@@ -114,6 +120,9 @@ func (r officialResponse) check() error {
 		if len(r.Data) > 0 && json.Unmarshal(r.Data, &data) != nil {
 			return ErrOfficialProtocol
 		}
+		if data.CaptchaType == 2 || data.CaptchaType == 3 {
+			return ErrOfficialCaptcha
+		}
 		if data.CaptchaType != 0 && data.CaptchaType != 1 {
 			return ErrOfficialRisk
 		}
@@ -125,11 +134,15 @@ func (r officialResponse) check() error {
 	case "9441", "9442", "200059521", "200059522", "200050422", "200059527":
 		return ErrOfficialCode
 	default:
-		return ErrOfficialRisk
+		return ErrOfficialRejected
 	}
 }
 
 func (c *OfficialClient) post(ctx context.Context, path string, payload any, key string) (*officialResponse, error) {
+	return c.postWithDevice(ctx, path, payload, key, "")
+}
+
+func (c *OfficialClient) postWithDevice(ctx context.Context, path string, payload any, key, deviceID string) (*officialResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -189,6 +202,12 @@ func (c *OfficialClient) post(ctx context.Context, path string, payload any, key
 		req.Header.Set("mcloud-skey", wrapped)
 	}
 	device := "||9|7.18.3|Web|1|||Web||zh-CN|||"
+	if deviceID != "" {
+		if !qrDeviceRE.MatchString(deviceID) {
+			return nil, ErrOfficialProtocol
+		}
+		device = "||9|7.18.3|Web|1|" + deviceID + "||Web||zh-CN|||"
+	}
 	if key == captchaEnvelopeKey {
 		device = "||3|7.17.7|Web|Web|||Web|||||V2Vi|"
 	}
@@ -258,8 +277,11 @@ func (c *OfficialClient) wrappingKey(ctx context.Context) (string, error) {
 		return "", ErrOfficialProtocol
 	}
 	var result officialResponse
-	if json.Unmarshal(b, &result) != nil || result.check() != nil {
+	if json.Unmarshal(b, &result) != nil {
 		return "", ErrOfficialProtocol
+	}
+	if err := result.check(); err != nil {
+		return "", err
 	}
 	var data struct {
 		PublicKey string `json:"publicKey"`
@@ -396,24 +418,34 @@ func (c *OfficialClient) Verify(ctx context.Context, phone, otp string) (string,
 		}
 		return "", err
 	}
-	data := r.Data
+	account, authorization, err := decodeOfficialCredentials(r.Data)
+	if err != nil {
+		return "", err
+	}
+	if account != phone {
+		return "", ErrOfficialProtocol
+	}
+	return authorization, nil
+}
+
+func decodeOfficialCredentials(data json.RawMessage) (string, string, error) {
 	var encrypted string
 	if json.Unmarshal(data, &encrypted) == nil {
 		b, e := hex.DecodeString(encrypted)
 		if e != nil {
-			return "", ErrOfficialProtocol
+			return "", "", ErrOfficialProtocol
 		}
 		data, e = decryptECB(b, []byte(loginResultKey))
 		if e != nil {
-			return "", ErrOfficialProtocol
+			return "", "", ErrOfficialProtocol
 		}
 	}
 	var credentials struct {
 		Account string `json:"account"`
 		Token   string `json:"token"`
 	}
-	if json.Unmarshal(data, &credentials) != nil || credentials.Account != phone || len(credentials.Token) == 0 || len(credentials.Token) > 8192 || strings.ContainsAny(credentials.Token, "\r\n") {
-		return "", ErrOfficialProtocol
+	if json.Unmarshal(data, &credentials) != nil || !officialPhone.MatchString(credentials.Account) || len(credentials.Token) == 0 || len(credentials.Token) > 8192 || strings.ContainsAny(credentials.Token, "\r\n") {
+		return "", "", ErrOfficialProtocol
 	}
 	var nested struct {
 		Result *struct {
@@ -421,15 +453,15 @@ func (c *OfficialClient) Verify(ctx context.Context, phone, otp string) (string,
 		} `json:"result"`
 	}
 	if json.Unmarshal(data, &nested) != nil {
-		return "", ErrOfficialProtocol
+		return "", "", ErrOfficialProtocol
 	}
 	if nested.Result != nil {
 		code := responseCode(nested.Result.Code)
 		if code != "0" && code != "0000" {
-			return "", ErrOfficialProtocol
+			return "", "", ErrOfficialProtocol
 		}
 	}
-	return auth.GenerateAuth(credentials.Token, phone, "pc"), nil
+	return credentials.Account, auth.GenerateAuth(credentials.Token, credentials.Account, "pc"), nil
 }
 
 func randomID() (string, error) {
@@ -512,7 +544,7 @@ func unpad(data []byte) ([]byte, error) {
 // SafeError returns only our own fixed messages, never an upstream response,
 // HTTP URL, OTP, account token, or transport error.
 func SafeError(err error) string {
-	for _, known := range []error{ErrOfficialUnavailable, ErrOfficialProtocol, ErrOfficialRisk, ErrOfficialCode, ErrOfficialRate, ErrOfficialPuzzle} {
+	for _, known := range []error{ErrOfficialUnavailable, ErrOfficialProtocol, ErrOfficialRisk, ErrOfficialCaptcha, ErrOfficialIP, ErrOfficialRejected, ErrOfficialCode, ErrOfficialRate, ErrOfficialPuzzle} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}

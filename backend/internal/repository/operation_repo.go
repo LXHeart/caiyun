@@ -71,6 +71,15 @@ func (r *OperationRepository) GetByIDForUser(id string, userID uint) (*models.Op
 	return &operation, nil
 }
 
+// RecentForUser restores running commands after reload or missed events.
+func (r *OperationRepository) RecentForUser(userID uint) ([]*models.Operation, error) {
+	items := make([]*models.Operation, 0)
+	err := r.db.Where("user_id = ?", userID).
+		Order("CASE WHEN status IN ('queued', 'running') THEN 0 ELSE 1 END").
+		Order("created_at DESC").Limit(20).Find(&items).Error
+	return items, err
+}
+
 // TryMarkRunning claims a queued command or a running command whose Worker
 // lease has expired. The returned fencing token must accompany every later
 // lifecycle write from that Worker.

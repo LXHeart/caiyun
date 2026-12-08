@@ -111,6 +111,24 @@ func (h *OperationHandler) Get(c *gin.Context) {
 	apiresponse.Success(c, operationResponse(operation))
 }
 
+func (h *OperationHandler) Recent(c *gin.Context) {
+	userID, ok := getUserID(c)
+	if !ok {
+		return
+	}
+	operations, err := h.operationService.RecentForUser(c.Request.Context(), userID)
+	if err != nil {
+		respondInternalServer(c)
+		return
+	}
+	items := make([]OperationResponse, 0, len(operations))
+	for _, operation := range operations {
+		items = append(items, operationResponse(operation))
+	}
+	c.Header("Cache-Control", "no-store")
+	apiresponse.Success(c, gin.H{"operations": items})
+}
+
 func (h *OperationHandler) Cancel(c *gin.Context) {
 	userID, ok := getUserID(c)
 	if !ok {

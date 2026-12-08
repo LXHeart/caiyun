@@ -1,15 +1,16 @@
 {
+  "reason": "2026-12-08: durable operation status, polling logs and explicit catalog sync add 4498 JS bytes and 938 CSS bytes against the deployed QR build; retain per-file and image limits.",
   "totals": {
-    "bytes": 2130000,
+    "bytes": 2147000,
     "gzipBytes": 1200000
   },
   "byType": {
     "js": {
-      "bytes": 967000,
-      "gzipBytes": 337000
+      "bytes": 982000,
+      "gzipBytes": 342000
     },
     "css": {
-      "bytes": 370000,
+      "bytes": 372000,
       "gzipBytes": 66000
     },
     "image": {

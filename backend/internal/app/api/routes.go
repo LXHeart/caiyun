@@ -147,6 +147,7 @@ func registerProtectedRoutesAt(r *gin.Engine, basePath string, deps routeDepende
 		registerStatsRoutes(protected, h.task)
 		registerExchangeRoutes(protected, h.exchange)
 		registerProductRoutes(protected, h.exchange)
+		protected.GET("/operations", h.operation.Recent)
 		protected.GET("/operations/:id", h.operation.Get)
 		protected.POST("/operations/:id/cancel", h.operation.Cancel)
 
@@ -168,6 +169,10 @@ func registerAccountRoutes(parent *gin.RouterGroup, accountHandler *handlers.Acc
 		accounts.GET("/sms/capabilities", accountHandler.SmsCapabilities)
 		accounts.GET("/sms/status/:task_id", accountHandler.GetSmsStatus)
 		accounts.POST("/sms/verify", accountHandler.SmsLogin)
+		accounts.GET("/qr/capabilities", accountHandler.QRCapabilities)
+		accounts.POST("/qr", accountHandler.CreateQRLogin)
+		accounts.POST("/qr/:session_id/poll", accountHandler.PollQRLogin)
+		accounts.POST("/qr/:session_id/cancel", accountHandler.CancelQRLogin)
 		accounts.GET("/:id", accountHandler.GetAccount)
 		accounts.PUT("/:id", accountHandler.UpdateAccount)
 		accounts.DELETE("/:id", accountHandler.DeleteAccount)

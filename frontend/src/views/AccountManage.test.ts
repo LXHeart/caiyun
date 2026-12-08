@@ -17,6 +17,9 @@ vi.mock('@/api/account', () => ({
   getSmsCapabilities: vi.fn(),
   smsLogin: vi.fn()
 }))
+vi.mock('@/api/account-qr', () => ({
+  getQRCapabilities: vi.fn().mockResolvedValue({ data: { enabled: false, provider: 'china_mobile_app' } })
+}))
 
 vi.mock('@/store/auth', () => ({
   useAuthStore: () => ({ user: { id: 1, role: 'user' } })

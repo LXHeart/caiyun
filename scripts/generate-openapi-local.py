@@ -387,6 +387,9 @@ def resource_schemas() -> dict[str, dict[str, Any]]:
         "UpdateAccountRequest": {"type": "object", "required": ["phone"], "properties": {"phone": {"type": "string"}, "auth": {"type": "string", "writeOnly": True}, "remark": {"type": "string"}}},
         "SmsSendRequest": {"type": "object", "required": ["phone"], "properties": {"task_id": {"type": "string", "maxLength": 32}, "offset": {"type": "integer", "minimum": 0, "maximum": 4096}, "force": {"type": "boolean", "default": False, "description": "明确允许替换该手机号当前有效的凭据"}, "phone": {"type": "string", "pattern": "^1[0-9]{10}$"}}},
         "SmsCaptcha": {"type": "object", "required": ["picture", "puzzle", "width", "height", "puzzle_width"], "properties": {"picture": {"type": "string"}, "puzzle": {"type": "string"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "puzzle_width": {"type": "integer"}}},
+        "QRLoginCapabilities": {"type": "object", "required": ["enabled", "provider"], "properties": {"enabled": {"type": "boolean"}, "provider": {"type": "string"}}},
+        "QRLoginRequest": {"type": "object", "required": ["phone"], "properties": {"phone": {"type": "string", "pattern": "^1[3-9][0-9]{9}$"}, "force": {"type": "boolean", "default": False}, "remark": {"type": "string", "maxLength": 200}}},
+        "QRLoginStatus": {"type": "object", "required": ["session_id", "status", "message", "expires_at", "poll_after", "account_id"], "properties": {"session_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "status": {"type": "string", "enum": ["waiting", "scanned", "completed", "cancelled", "expired", "failed"]}, "message": {"type": "string"}, "expires_at": {"type": "string", "format": "date-time"}, "poll_after": {"type": "integer", "minimum": 0}, "account_id": {"type": "integer", "minimum": 0}, "image": {"type": "string", "description": "仅创建时返回内联 PNG 二维码"}}},
         "SmsCapabilities": {"type": "object", "required": ["enabled", "provider", "manual_captcha", "message"], "properties": {"enabled": {"type": "boolean"}, "provider": {"type": "string"}, "manual_captcha": {"type": "boolean"}, "message": {"type": "string"}}},
         "SmsSendResult": {"type": "object", "required": ["phone", "task_id", "status", "retry_after", "expires_at"], "properties": {"phone": {"type": "string"}, "task_id": {"type": "string", "minLength": 1, "maxLength": 128}, "status": {"type": "string", "enum": ["completed", "captcha"]}, "retry_after": {"type": "integer"}, "expires_at": {"type": "string"}, "captcha": {"anyOf": [{"$ref": "#/components/schemas/SmsCaptcha"}, {"type": "null"}]}}},
         "SmsStatus": {"type": "object", "required": ["phone", "task_id", "status", "retryable", "message"], "properties": {"phone": {"type": "string"}, "task_id": {"type": "string", "minLength": 1, "maxLength": 128}, "status": {"type": "string", "enum": ["pending", "captcha", "completed", "failed", "timeout"]}, "retryable": {"type": "boolean"}, "message": {"type": "string"}}},
@@ -480,6 +483,10 @@ def apply_typed_resource_contract(paths: dict[str, dict[str, dict[str, Any]]]) -
         ("/api/v1/accounts/{id}", "delete"): ("Envelope", None),
         ("/api/v1/accounts/{id}/status", "put"): ("Envelope", None, [query_parameter("is_active", {"type": "boolean"}, "Whether the account is active.", required=True)]),
         ("/api/v1/accounts/{id}/refresh", "post"): ("Account", None),
+        ("/api/v1/accounts/qr/capabilities", "get"): ("QRLoginCapabilities", None),
+        ("/api/v1/accounts/qr", "post"): ("QRLoginStatus", "QRLoginRequest"),
+        ("/api/v1/accounts/qr/{session_id}/poll", "post"): ("QRLoginStatus", None),
+        ("/api/v1/accounts/qr/{session_id}/cancel", "post"): ("QRLoginStatus", None),
         ("/api/v1/accounts/sms/capabilities", "get"): ("SmsCapabilities", None),
         ("/api/v1/accounts/sms/send", "post"): ("SmsSendResult", "SmsSendRequest"),
         ("/api/v1/accounts/sms/status/{task_id}", "get"): ("SmsStatus", None),
@@ -637,6 +644,27 @@ def resource_envelope_schemas(schemas: dict[str, dict[str, Any]]) -> dict[str, d
 
 def apply_typed_operation_contract(paths: dict[str, dict[str, dict[str, Any]]]) -> None:
     """Add stable command lifecycle contracts to registered runtime routes."""
+    recent = paths.get("/api/v1/operations", {}).get("get")
+    if recent is not None:
+        recent["operationId"] = "list_recent_operations"
+        recent["responses"] = {
+            "200": {
+                "description": "Current user's recent operations, active first, at most 20",
+                "content": {"application/json": {"schema": {
+                    "type": "object", "required": ["code", "message", "data"],
+                    "properties": {
+                        "code": {"type": "integer"}, "message": {"type": "string"},
+                        "data": {
+                            "type": "object", "required": ["operations"],
+                            "properties": {"operations": {
+                                "type": "array", "items": {"$ref": "#/components/schemas/Operation"}
+                            }},
+                        },
+                    },
+                }}},
+            },
+            "401": {"$ref": "#/components/responses/Unauthorized"},
+        }
     for path in ASYNC_OPERATION_PATHS:
         operation = paths.get(path, {}).get("post")
         if operation is None:

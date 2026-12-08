@@ -329,6 +329,13 @@ func shouldCaptureAuditBody(c *gin.Context) bool {
 		return false
 	}
 	path := strings.ToLower(c.Request.URL.Path)
+	// QR images contain a short-lived login ticket. Preserve audit metadata,
+	// but never copy the challenge or expected phone into the audit store.
+	for _, prefix := range []string{"/api/accounts/qr", "/api/v1/accounts/qr"} {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return false
+		}
+	}
 	if path == "/ws" || strings.Contains(path, "/export") || strings.Contains(path, "/download") {
 		return false
 	}

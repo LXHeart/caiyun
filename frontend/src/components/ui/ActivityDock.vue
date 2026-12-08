@@ -30,7 +30,7 @@
       >
         <div
           v-for="item in items"
-          :key="item.id"
+          :key="item.operation_id"
           class="activity-detail"
         >
           <span
@@ -40,7 +40,7 @@
         </div>
         <div class="activity-dock-actions">
           <router-link
-            to="/logs"
+            :to="logDestination"
             @click="expanded = false"
           >
             查看运行日志 ↗
@@ -58,45 +58,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ArrowUp, Check, Loading } from '@element-plus/icons-vue'
-import { wsClient, isOperationUpdatedMessage, type WsMessage } from '@/api/websocket'
-
-type Activity = { id: string; type: string; status: string; attempt: number; updatedAt: string; sequence: number }
-const activities = ref<Activity[]>([])
+import { useRecentOperations, operationNames as names, operationStatuses as statuses, isOperationBusy } from '@/composables/useRecentOperations'
+const { operations: activities } = useRecentOperations()
 const expanded = ref(false)
 const dismissed = ref(false)
 const items = computed(() => activities.value.slice(0, 5))
-const busyCount = computed(() => activities.value.filter(item => ['queued', 'running', 'retrying'].includes(item.status)).length)
-const names: Record<string, string> = { account_tasks: '云盘日常任务', account_task: '云盘日常任务', exchange: '云朵兑换', product_sync: '同步商品', monthly_exchange: '每月兑换', account_batch: '批量账号任务' }
-const statuses: Record<string, string> = { queued: '排队中', running: '执行中', retrying: '等待重试', succeeded: '已完成', failed: '执行失败', canceled: '已取消' }
-const accept = (operation: { operation_id: string; type: string; status: string; attempt_count?: number; updated_at?: string; sequence?: number }) => {
-  const existing = activities.value.find(item => item.id === operation.operation_id)
-  const attempt = Number(operation.attempt_count || 0)
-  const updatedAt = operation.updated_at || ''
-  const sequence = Number(operation.sequence || 0)
-  if (existing && (attempt < existing.attempt || (attempt === existing.attempt && (sequence < existing.sequence || (updatedAt && existing.updatedAt && updatedAt < existing.updatedAt))))) return
-  if (existing) {
-    existing.status = operation.status
-    existing.attempt = attempt
-    existing.updatedAt = updatedAt
-    existing.sequence = sequence
-  } else {
-    activities.value.unshift({ id: operation.operation_id, type: operation.type, status: operation.status, attempt, updatedAt, sequence })
-    activities.value = activities.value.slice(0, 20)
-    dismissed.value = false
-  }
-}
-const onMessage = (message: WsMessage) => { if (isOperationUpdatedMessage(message)) accept(message.data) }
-const onQueued = (event: Event) => { accept((event as CustomEvent).detail) }
-onMounted(() => {
-  wsClient.on('operation.updated', onMessage)
-  window.addEventListener('caiyun:operation', onQueued)
-})
-onScopeDispose(() => {
-  wsClient.off('operation.updated', onMessage)
-  window.removeEventListener('caiyun:operation', onQueued)
-})
+const busyCount = computed(() => activities.value.filter(isOperationBusy).length)
+const logDestination = computed(() => ({ path: '/logs', query: { view: 'details', ...(items.value[0]?.account_id ? { account_id: String(items.value[0].account_id) } : {}) } }))
+watch(() => activities.value.map(item => item.operation_id).join(','), () => { dismissed.value = false })
 </script>
 
 <style scoped>

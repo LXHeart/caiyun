@@ -74,6 +74,19 @@ func (r *TaskLogRepository) Create(log *models.TaskLog) error {
 	return r.db.Create(log).Error
 }
 
+func (r *TaskLogRepository) UpdateCloudGainedByID(id, userID, accountID uint, gained int) error {
+	result := r.db.Model(&models.TaskLog{}).
+		Where("id = ? AND user_id = ? AND account_id = ?", id, userID, accountID).
+		Update("cloud_gained", gained)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
 // FindByID 根据ID查找任务日志
 func (r *TaskLogRepository) FindByID(id uint) (*models.TaskLog, error) {
 	var log models.TaskLog

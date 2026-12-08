@@ -246,7 +246,7 @@
       <!-- 添加模式：显示登录方式选择 -->
       <el-alert
         v-if="!isEditMode"
-        title="官方直连短信登录"
+        title="官方直连登录"
         :description="smsPrivacyNotice"
         type="warning"
         :closable="false"
@@ -258,6 +258,17 @@
         v-model="loginMode"
         class="login-tabs"
       >
+        <el-tab-pane
+          :label="qrEnabled ? 'APP扫码登录' : 'APP扫码（暂不可用）'"
+          name="qr"
+          :disabled="!qrEnabled"
+        >
+          <AccountQRLogin
+            v-if="dialogVisible && loginMode === 'qr'"
+            :enabled="qrEnabled"
+            @completed="handleQRCompleted"
+          />
+        </el-tab-pane>
         <el-tab-pane
           label="CK登录"
           name="ck"
@@ -421,6 +432,7 @@
           取消
         </el-button>
         <el-button
+          v-if="isEditMode || loginMode !== 'qr'"
           type="primary"
           :loading="submitting"
           @click="handleSubmit"
@@ -450,6 +462,8 @@ import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules, TableInstance } from 'element-plus'
 import SmsCaptchaPanel from '@/components/account/SmsCaptcha.vue'
+import AccountQRLogin from '@/components/account/AccountQRLogin.vue'
+import { getQRCapabilities } from '@/api/account-qr'
 import AccountDetailDialog from '@/components/account/AccountDetailDialog.vue'
 import { operationQueuedMessage } from '@/api/operation'
 import { useAuthStore } from '@/store/auth'
@@ -506,14 +520,17 @@ const isAdmin = computed(() => authStore.user?.role === 'admin')
 
 // 短信登录相关状态
 const smsEnabled = ref(false)
+const qrEnabled = ref(false)
 const smsCaptcha = ref<SmsCaptcha | null>(null)
 const smsPrivacyNotice = window.location.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(window.location.hostname)
-  ? '手机号和验证码仅提交至移动云盘官方接口。当前使用 HTTP，请暂勿录入敏感信息。'
-  : '手机号和验证码由本服务器直连移动云盘官方接口，不经过短信中转服务。'
+  ? '当前使用 HTTP，扫码会话也缺少传输保护。请通过 HTTPS 或加密隧道访问后再绑定真实账号。'
+  : '登录由本服务器直连移动云盘官方接口，凭据加密保存；扫码需在官方 APP 确认。'
 let smsGeneration = 0
 const refreshSmsCapabilities = async () => {
   try { smsEnabled.value = Boolean((await getSmsCapabilities()).data?.enabled) }
   catch { smsEnabled.value = false }
+  try { qrEnabled.value = Boolean((await getQRCapabilities()).data?.enabled) }
+  catch { qrEnabled.value = false }
 }
 const smsSending = ref(false)
 const smsCountdown = ref(0)
@@ -670,7 +687,7 @@ const showAddDialog = () => {
   resetSmsFlow()
   dialogTitle.value = '添加账号'
   editingAccountId.value = null
-  loginMode.value = 'ck'
+  loginMode.value = qrEnabled.value ? 'qr' : 'ck'
   form.phone = ''
   form.auth = ''
   form.remark = ''
@@ -680,6 +697,12 @@ const showAddDialog = () => {
   smsForm.taskId = ''
   smsForm.remark = ''
   dialogVisible.value = true
+}
+
+const handleQRCompleted = () => {
+  ElMessage.success('扫码登录成功，账号已添加')
+  dialogVisible.value = false
+  void loadAccounts()
 }
 
 // 查看详情

@@ -98,6 +98,18 @@ func (s *TaskService) executeTaskCodesForAccount(ctx context.Context, account *m
 	if managedSSOToken != "" {
 		runner.httpClient.SetSSOToken(managedSSOToken)
 	}
+	// Persist each completed task before starting the next one. A long batch
+	// must not hide all completed work until its final upstream request returns.
+	recorder := newTaskResultRecorder(s.taskLogRepo, account)
+	runner.onResult = func(result TaskResult) {
+		if recorder.Record(result) {
+			s.sendToUser(account.UserID, ws.Message{Type: "task_complete", Data: map[string]interface{}{
+				"account_id": account.ID, "task_type": result.TaskType, "status": result.Status,
+				"message": result.Message, "cloud_gained": result.CloudGained,
+				"migu_notes_gained": result.MiguNotesGained, "execution_time": result.ExecutionTime,
+			}})
+		}
+	}
 	results := runner.RunSelectedContext(ctx, taskCodes)
 
 	// 计算本次获得的云朵数
@@ -109,90 +121,10 @@ func (s *TaskService) executeTaskCodesForAccount(ctx context.Context, account *m
 		s.accountRepo.UpdateCloudCount(account.ID, finalCloudCount)
 	}
 
-	// 将总获得云朵数分配到 receive 任务的日志中（如果有的话）
-	// 如果某个任务已经显式给出了 cloud_gained，则不再做二次分配，避免重复统计。
-	gainAssigned := false
-	hasExplicitGain := false
-	for _, result := range results {
-		if result.CloudGained > 0 {
-			hasExplicitGain = true
-			break
-		}
-	}
-
-	// 保存任务日志（跳过已下架的任务，不写入日志）
-	var persistenceErrors []string
-	for i, result := range results {
-		// 已下架的任务不写入日志
-		if result.Status == "skipped" {
-			continue
-		}
-
-		cloudGained := result.CloudGained
-		if !hasExplicitGain && !gainAssigned && totalGained > 0 {
-			// 优先分配给 receive 任务
-			if result.TaskType == "receive" && result.Status == "success" {
-				cloudGained = totalGained
-				gainAssigned = true
-			}
-		}
-
-		logEntry := &models.TaskLog{
-			UserID:          account.UserID,
-			AccountID:       account.ID,
-			TaskType:        result.TaskType,
-			Status:          result.Status,
-			Message:         result.Message,
-			CloudGained:     cloudGained,
-			MiguNotesGained: result.MiguNotesGained,
-			ExecutionTime:   result.ExecutionTime,
-		}
-
-		if err := s.taskLogRepo.Create(logEntry); err != nil {
-			log.Printf("保存任务日志失败: account_id=%d task_type=%s: %v", account.ID, result.TaskType, err)
-			persistenceErrors = append(persistenceErrors, fmt.Sprintf("task_log:%s:%v", result.TaskType, err))
-			continue
-		}
-
-		// 更新 results 中的 CloudGained 以便返回
-		results[i].CloudGained = cloudGained
-	}
-
-	// 如果没有分配到 receive 任务，分配到签到任务
-	if !hasExplicitGain && !gainAssigned && totalGained > 0 {
-		for i, result := range results {
-			if result.TaskType == "signin" && result.Status == "success" {
-				// 更新已保存的日志
-				results[i].CloudGained = totalGained
-				// 更新数据库中的记录
-				if err := s.taskLogRepo.UpdateCloudGained(account.UserID, account.ID, "signin", totalGained); err != nil {
-					log.Printf("更新签到任务云朵数失败: account_id=%d: %v", account.ID, err)
-					persistenceErrors = append(persistenceErrors, fmt.Sprintf("task_log_update:signin:%v", err))
-				}
-				break
-			}
-		}
-	}
-
-	// 推送每个任务的结果（跳过已下架的任务）
-	for _, result := range results {
-		if result.Status == "skipped" {
-			continue
-		}
-		s.sendToUser(account.UserID, ws.Message{
-			Type: "task_complete",
-			Data: map[string]interface{}{
-				"account_id":        account.ID,
-				"phone":             account.Phone,
-				"task_type":         result.TaskType,
-				"status":            result.Status,
-				"message":           result.Message,
-				"cloud_gained":      result.CloudGained,
-				"migu_notes_gained": result.MiguNotesGained,
-				"execution_time":    result.ExecutionTime,
-			},
-		})
-	}
+	// Reconcile only the exact row created in this run; never update another
+	// run's most recent signin row or insert duplicate completion records.
+	recorder.AssignCloudGain(results, totalGained)
+	persistenceErrors := recorder.errors
 
 	// 推送汇总信息
 	summary := summarizeTaskResults(results)

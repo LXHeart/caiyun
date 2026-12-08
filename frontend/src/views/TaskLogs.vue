@@ -14,6 +14,7 @@
       </template>
     </PageHeader>
 
+    <TaskOperationStatus />
     <el-card shadow="hover">
       <div class="logs-view-switch">
         <SegmentedControl
@@ -417,10 +418,12 @@
 import PageHeader from '@/components/PageHeader.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import TaskDailySummary from '@/components/TaskDailySummary.vue'
+import TaskOperationStatus from '@/components/TaskOperationStatus.vue'
+import { useRoute } from 'vue-router'
 import { taskLogDate, taskLogStatus } from '@/utils/task-log-status'
 import { useLatestRequest } from '@/composables/useLatestRequest'
 import { useDeferredLoading } from '@/composables/useDeferredLoading'
-import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getTaskLogs, type TaskLog } from '../api/task'
 import { getTaskTypeName, taskTypeOptions } from '../utils/task-types'
@@ -429,9 +432,10 @@ import { formatExchangeResult } from '@/utils/exchange-result'
 const { loading, execute: latestLogRequest } = useLatestRequest()
 const showLoading = useDeferredLoading(loading)
 const onlyRewards = ref(false)
-const viewMode = ref<'daily' | 'details'>('daily')
+const route = useRoute()
+const viewMode = ref<'daily' | 'details'>(route.query.view === 'details' ? 'details' : 'daily')
 const selectedDate = ref(taskLogDate())
-const selectedAccountID = ref<number>()
+const selectedAccountID = ref<number | undefined>(Number(route.query.account_id) || undefined)
 const latestOnly = ref(false)
 const dailySummary = ref<InstanceType<typeof TaskDailySummary>>()
 const changeView = (value: string | number) => {
@@ -768,13 +772,28 @@ const formatLogMessageForDetail = (log?: Partial<TaskLog>) => {
   return maskPhoneNumbers(formatLogMessage(log, true))
 }
 
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
+let disposed = false
+const refreshVisibleLogs = async () => {
+  if (disposed) return
+  if (!document.hidden) await loadLogs()
+  if (!disposed) refreshTimer = setTimeout(() => { void refreshVisibleLogs() }, 5000)
+}
+watch(() => [route.query.view, route.query.account_id], () => {
+  if (route.query.view === 'details') viewMode.value = 'details'
+  selectedAccountID.value = Number(route.query.account_id) || undefined
+  void loadLogs()
+})
 onMounted(() => {
   syncViewport()
   window.addEventListener('resize', syncViewport)
   if (viewMode.value === 'details') loadLogs()
+  refreshTimer = setTimeout(() => { void refreshVisibleLogs() }, 5000)
 })
 
 onUnmounted(() => {
+  disposed = true
+  if (refreshTimer) clearTimeout(refreshTimer)
   window.removeEventListener('resize', syncViewport)
 })
 </script>

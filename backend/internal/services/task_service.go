@@ -94,6 +94,7 @@ type TaskRunner struct {
 	assistTokenMgr    *TokenManager
 	assistAccountRepo *repository.AccountRepository
 	miguTask          *tasks.MiguTask
+	onResult          func(TaskResult)
 }
 
 func (s *TaskService) SetMailDedupStore(store tasks.MailSendDedupStore) {

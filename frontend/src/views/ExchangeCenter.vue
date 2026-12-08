@@ -20,6 +20,7 @@
           label="商品中心"
           name="products"
         >
+          <ProductSyncPanel @synced="refreshProducts" />
           <ProductGallery
             v-model:keyword="searchKeyword"
             v-model:category="currentCategory"
@@ -171,6 +172,7 @@ import { useExchangeTaskActions } from '@/composables/exchange/useExchangeTaskAc
 import { createExchangeReservationPreset } from '@/composables/exchange/useExchangeReservationPreset'
 import { operationQueuedMessage } from '@/api/operation'
 import ProductGallery from '@/components/exchange/ProductGallery.vue'
+import ProductSyncPanel from '@/components/exchange/ProductSyncPanel.vue'
 import ExchangeHeader from '@/components/exchange/ExchangeHeader.vue'
 import ExchangeAccountList from '@/components/exchange/ExchangeAccountList.vue'
 import ExchangeTaskManager from '@/components/exchange/ExchangeTaskManager.vue'
@@ -315,6 +317,11 @@ const loadCategories = async () => {
   } catch (error: any) {
     ElMessage.error('加载分类失败：' + error.message)
   }
+}
+
+const refreshProducts = async () => {
+  await loadProducts()
+  await loadCategories()
 }
 
 const loadAccounts = async () => {

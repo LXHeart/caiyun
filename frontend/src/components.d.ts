@@ -13,6 +13,7 @@ declare module 'vue' {
   export interface GlobalComponents {
     AccountCloudRankingCard: typeof import('./components/dashboard/AccountCloudRankingCard.vue')['default']
     AccountDetailDialog: typeof import('./components/account/AccountDetailDialog.vue')['default']
+    AccountQRLogin: typeof import('./components/account/AccountQRLogin.vue')['default']
     ActivityDock: typeof import('./components/ui/ActivityDock.vue')['default']
     AdminAnnouncementDialog: typeof import('./components/admin/AdminAnnouncementDialog.vue')['default']
     AdminAnnouncementList: typeof import('./components/admin/AdminAnnouncementList.vue')['default']
@@ -96,6 +97,7 @@ declare module 'vue' {
     PageHeader: typeof import('./components/PageHeader.vue')['default']
     ProductCard: typeof import('./components/exchange/ProductCard.vue')['default']
     ProductGallery: typeof import('./components/exchange/ProductGallery.vue')['default']
+    ProductSyncPanel: typeof import('./components/exchange/ProductSyncPanel.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     SearchForm: typeof import('./components/SearchForm.vue')['default']
@@ -103,6 +105,7 @@ declare module 'vue' {
     SmsCaptcha: typeof import('./components/account/SmsCaptcha.vue')['default']
     StatCard: typeof import('./components/StatCard.vue')['default']
     TaskDailySummary: typeof import('./components/TaskDailySummary.vue')['default']
+    TaskOperationStatus: typeof import('./components/TaskOperationStatus.vue')['default']
     TaskStatusMonitor: typeof import('./components/TaskStatusMonitor.vue')['default']
   }
   export interface GlobalDirectives {
